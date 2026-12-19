@@ -9,6 +9,8 @@ from .sides import View, ordered
 CROP_SIZE = 1024
 UPSAMPLE_ABOVE = 512
 LONG_UPSAMPLE_ABOVE = 1024
+# Refined meshes, and the clean mesh kept in their place, stop here: enough detail to paint.
+REFINED_FACE_CAP = 1_000_000
 _RESOLUTIONS = {Profile.LIGHT: 512, Profile.STANDARD: 1024, Profile.STRONG: 1536}
 _REMESH = {Profile.LIGHT: 512, Profile.STANDARD: 768, Profile.STRONG: 1024}
 _STRUCTURE_SEED_OFFSET = 14
@@ -72,6 +74,9 @@ class Graph:
     judge_node: str | None = None
     # The 512 mesh as an open surface, saved when refining: Hi3D tears thin parts of a closed one.
     coarse_node: str | None = None
+    # The clean mesh cut to the refined face count, kept when refining fails or tears: the clean
+    # mesh itself has millions of faces, too heavy to paint.
+    fallback_node: str | None = None
 
 
 def uses_judge(profile: Profile) -> bool:
@@ -125,10 +130,21 @@ def image_to_mesh(request: MeshRequest) -> Graph:
                 2,
                 "Building the mesh",
             )
-        surface = _surface_mesh(builder, [raw, 0])
-        coarse_glb = save_mesh(builder, [surface, 0], request.prefix, "coarse")
+        # Hi3D refines the raw 512 mesh, as its own example workflow does. Rebuilt as a surface,
+        # Hi3D at 1024 shredded a sitting dog; closed as a solid, it tore a dress's thin skirt
+        # (real PC tests, three seeds each).
+        coarse_glb = save_mesh(builder, [raw, 0], request.prefix, "coarse")
+        simple = decimate_mesh(builder, [clean, 0], REFINED_FACE_CAP)
+        fallback = save_mesh(builder, [simple, 0], request.prefix, "fallback")
         return Graph(
-            builder.nodes, builder.normalized_weights(), glb, crop_save, loads, judge, coarse_glb
+            builder.nodes,
+            builder.normalized_weights(),
+            glb,
+            crop_save,
+            loads,
+            judge,
+            coarse_glb,
+            fallback,
         )
 
     decimate = decimate_mesh(builder, [clean, 0], request.final_faces)
@@ -225,30 +241,6 @@ def close_mesh(builder: GraphBuilder, mesh: Link, resolution: int) -> str:
             "precluster_max_verts": 20_000_000,
         },
         6,
-        "Cleaning the mesh",
-    )
-
-
-def _surface_mesh(builder: GraphBuilder, mesh: Link) -> str:
-    # Hi3D's input: the raw mesh rebuilt as an open surface. Raw, Hi3D drew flat plates in a
-    # skirt's slit; closed as a solid, it tore the thin cloth (real PC tests).
-    return builder.add(
-        "RemeshMesh",
-        {
-            "mesh": mesh,
-            "resolution": UPSAMPLE_ABOVE,
-            "sign_mode": "udf",
-            "sign_mode.qef": False,
-            "sign_mode.drop_inverted_components": False,
-            "sign_mode.drop_enclosed_components": False,
-            "band": 1.0,
-            "project_back": 0.0,
-            "fix_poles": False,
-            "smooth_iters": _SMOOTHING,
-            "drop_small_components": 0.01,
-            "precluster_max_verts": 20_000_000,
-        },
-        3,
         "Cleaning the mesh",
     )
 

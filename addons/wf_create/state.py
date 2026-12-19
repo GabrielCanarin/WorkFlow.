@@ -44,9 +44,12 @@ from .runtime.fetch import Cancelled
 from .runtime.generation import (
     GenerationCancelled,
     MeshResult,
+    Shaped,
     TextureResult,
+    refine_mesh,
     run_mesh,
     run_texture,
+    shape_mesh,
 )
 from .runtime.install_state import read_state
 from .runtime.jobs import Job, Report
@@ -320,6 +323,45 @@ def start_generation(
             cancelled,
             refine_with=refine_with,
             views=views,
+        ),
+    )
+
+
+def start_shape(
+    request: MeshRequest,
+    image: Path,
+    profile: Profile,
+    token: str,
+    views: tuple[Path, ...] = (),
+) -> tuple[Run[Shaped], str | None]:
+    # The first half of a refined 3D card, run alone so Play can shape every card before refining.
+    graph = image_to_mesh(request)
+    return _start_run(
+        token,
+        profile,
+        image,
+        lambda client, root, report, cancelled: shape_mesh(
+            client, graph, image, root, report, cancelled, views=views
+        ),
+    )
+
+
+def start_refine(  # noqa: PLR0913 - the refine's inputs plus the job's tag
+    request: MeshRequest,
+    image: Path,
+    shaped: Shaped,
+    profile: Profile,
+    token: str,
+    *,
+    free: bool,
+) -> tuple[Run[MeshResult], str | None]:
+    graph = refine_graph(request, shaped.refiner, os.sep)
+    return _start_run(
+        token,
+        profile,
+        image,
+        lambda client, root, report, cancelled: refine_mesh(
+            client, graph, image, shaped, root, report, cancelled, free=free
         ),
     )
 

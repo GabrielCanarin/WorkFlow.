@@ -21,7 +21,8 @@ from ..canvas.cards import (
     parts_row,
     wired_image,
 )
-from ..canvas.tree import find_card
+from ..canvas.tree import find_card, mark_stage
+from ..core.flow import Stage
 from ..core.graphs import SEED_LIMIT
 from ..core.parts_graph import MAX_VARIATIONS, PartsRequest
 from ..core.profiles import Profile
@@ -134,6 +135,9 @@ class WF_CREATE_OT_generate_parts(_RunOperator, bpy.types.Operator):
     bl_label = "Generate Parts"
     bl_description = "Let the AI draw each part alone and whole, in the pose of the image"
 
+    # Play draws one variation of each part; 0 keeps the card's own count.
+    variations: IntProperty(default=0, min=0, max=MAX_VARIATIONS, options={"HIDDEN", "SKIP_SAVE"})
+
     def execute(self, context: bpy.types.Context) -> set[str]:
         parts = find_card(context.blend_data, self.tree_name, self.node_name, WF_CreateNodeParts)
         if parts is None:
@@ -143,12 +147,13 @@ class WF_CREATE_OT_generate_parts(_RunOperator, bpy.types.Operator):
         try:
             if not rows or any(not 0 <= row < len(parts.items) for row in rows):
                 raise ValueError("Add or tick at least one part.")
-            token, run, note = _start(context, parts, rows, parts.variations)
+            token, run, note = _start(context, parts, rows, self.variations or parts.variations)
         except (RuntimeError, ValueError, OSError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
 
         parts.run_token = token
+        mark_stage(parts.id_data, Stage.PARTS)
         parts.error = ""
         names = tuple(parts.items[row].name.strip() for row in rows)
         pending = _Pending(token, parts.id_data.name, parts.name, tuple(rows), names, None, run)

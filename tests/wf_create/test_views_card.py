@@ -66,11 +66,11 @@ def serve_views(fake_comfy, targets: tuple[View, ...]) -> None:
     serve(fake_comfy, outputs)
 
 
-def test_new_views_card_ticks_only_the_back(canvas):
+def test_new_views_card_ticks_no_view(canvas):
     _, views, _ = canvas
 
     assert [item.side for item in views.views] == ["FRONT", "RIGHT", "BACK", "LEFT"]
-    assert views.wanted() == [View.BACK]
+    assert views.wanted() == []
 
 
 def test_wanted_views_skip_the_users_own_side(canvas):
@@ -83,6 +83,7 @@ def test_wanted_views_skip_the_users_own_side(canvas):
 
 def test_generate_views_puts_each_image_on_its_side(canvas, engine, fake_comfy):
     _, views, _ = canvas
+    views.slot(View.BACK).use = True
     views.slot(View.LEFT).use = True
     serve_views(fake_comfy, (View.BACK, View.LEFT))
 
@@ -132,6 +133,7 @@ def test_generate_views_refuses_the_users_own_side(canvas, engine):
 
 def test_views_made_for_another_side_or_image_are_out_of_date(canvas, engine, fake_comfy, tmp_path):
     image, views, _ = canvas
+    views.slot(View.BACK).use = True
     serve_views(fake_comfy, (View.BACK,))
     bpy.ops.wf_create.generate_views(tree_name=views.id_data.name, node_name=views.name)
     finish_job()
@@ -146,6 +148,16 @@ def test_views_made_for_another_side_or_image_are_out_of_date(canvas, engine, fa
     assert [view for view, _ in fresh] == [View.BACK]
     assert after_turn == []
     assert after_swap == []
+
+
+def test_a_view_whose_file_was_deleted_is_not_sent(canvas, tmp_path):
+    _, views, _ = canvas
+    back = save_image(tmp_path / "back.png", 4, 4)
+    views.slot(View.BACK).path = str(back)
+    views.slot(View.BACK).made_from = views.stamp()
+    back.unlink()
+
+    assert views.ready_views() == []
 
 
 def test_clear_view_drops_the_image_but_keeps_the_file(canvas, tmp_path):

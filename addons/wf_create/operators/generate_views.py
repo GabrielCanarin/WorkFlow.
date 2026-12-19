@@ -16,7 +16,8 @@ from ..canvas.cards import (
     WF_CreateNodeViews,
     image_source,
 )
-from ..canvas.tree import find_card
+from ..canvas.tree import find_card, mark_stage
+from ..core.flow import Stage
 from ..core.graphs import SEED_LIMIT
 from ..core.profiles import Profile
 from ..core.sides import VIEW_ORDER, View
@@ -104,6 +105,7 @@ class WF_CREATE_OT_generate_views(_ViewOperator, bpy.types.Operator):
         for view in targets:
             card.slot(view).use = True
         card.run_token = token
+        mark_stage(card.id_data, Stage.VIEWS)
         card.error = ""
         pending = _Pending(token, card.id_data.name, card.name, card.stamp(), run)
         completion.watch(functools.partial(finish_views, pending))

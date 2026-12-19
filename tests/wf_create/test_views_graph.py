@@ -116,3 +116,43 @@ def test_weights_sum_to_one():
 
     assert sum(weight for weight, _ in graph.weights.values()) == pytest.approx(1.0)
     assert set(graph.weights) <= set(graph.nodes)
+
+
+def upstream_of(nodes: dict[str, dict], node: str, class_type: str) -> bool:
+    # Whether a node of the type feeds the node, however far back.
+    seen, todo = set(), [node]
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if current != node and nodes[current]["class_type"] == class_type:
+            return True
+        todo += [value[0] for value in nodes[current]["inputs"].values() if isinstance(value, list)]
+    return False
+
+
+def test_graph_turns_the_image_cut_out_on_white():
+    graph = views_graph(request())
+
+    [latent] = nodes_of(graph.nodes, "VAEEncode")
+    crop = graph.nodes[latent["inputs"]["pixels"][0]]
+    while crop["class_type"] != "ImageCropToMask":
+        crop = graph.nodes[crop["inputs"]["image"][0]]
+    assert crop["inputs"]["background"] == "#ffffff"
+
+
+def test_graph_saves_each_view_cut_out_on_white():
+    graph = views_graph(request(targets=(View.BACK, View.LEFT)))
+
+    for save in graph.saves.values():
+        framed = graph.nodes[graph.nodes[save]["inputs"]["images"][0]]
+        assert framed["class_type"] == "ImageCropToMask"
+        assert framed["inputs"]["background"] == "#ffffff"
+        assert upstream_of(graph.nodes, save, "KSampler")
+
+
+def test_graph_loads_the_background_remover_once():
+    graph = views_graph(request(targets=(View.RIGHT, View.BACK, View.LEFT)))
+
+    assert len(nodes_of(graph.nodes, "LoadBackgroundRemovalModel")) == 1

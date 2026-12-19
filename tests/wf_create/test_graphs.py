@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from wf_create.core.graphs import MeshRequest, check_graph, image_to_mesh
+from wf_create.core.graphs import REFINED_FACE_CAP, MeshRequest, check_graph, image_to_mesh
 from wf_create.core.profiles import Profile
 from wf_create.core.sides import View
 
@@ -377,3 +377,17 @@ def test_graph_smooths_its_remeshes_lightly(refine):
     remeshes = nodes_of(graph.nodes, "RemeshMesh")
     assert remeshes
     assert {node["inputs"]["smooth_iters"] for node in remeshes} == {2}
+
+
+def test_refining_graph_also_saves_the_clean_mesh_cut_like_a_refined_one():
+    graph = image_to_mesh(request(refine=True))
+
+    save = graph.nodes[graph.fallback_node]
+    decimate = graph.nodes[save["inputs"]["mesh"][0]]
+    assert save["class_type"] == "SaveGLB"
+    assert decimate["class_type"] == "DecimateMesh"
+    assert decimate["inputs"]["target_face_count"] == REFINED_FACE_CAP
+
+
+def test_graph_without_refining_needs_no_fallback():
+    assert image_to_mesh(request()).fallback_node is None

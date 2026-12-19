@@ -30,8 +30,8 @@ class ComfyClient:
     def upload_image(self, path: Path, name: str | None = None) -> str:
         return self._upload(path, UPLOAD_SUBFOLDER, name or path.name)
 
-    def upload_model(self, path: Path) -> str:
-        return self._upload(path, MODEL_SUBFOLDER, path.name)
+    def upload_model(self, path: Path, name: str | None = None) -> str:
+        return self._upload(path, MODEL_SUBFOLDER, name or path.name)
 
     def _upload(self, path: Path, subfolder: str, name: str) -> str:
         boundary = uuid.uuid4().hex

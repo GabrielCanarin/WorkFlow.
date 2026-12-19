@@ -41,6 +41,22 @@ def test_frame_graph_cuts_the_subject_out_on_white():
     assert [len(loads) for loads in graph.loads] == [1]
 
 
+def test_edit_graph_draws_a_close_up_from_the_region_enlarged_to_the_drawing_size():
+    job = EditSpec(
+        "Keep only the necklace.", 1, 3, "p", "Drawing", size=768, region=(400, 380, 210)
+    )
+
+    graph = edit_graph([job])
+
+    assert check_graph(graph.nodes, OBJECT_INFO) == []
+    (crop,) = nodes_of(graph.nodes, "ImageCrop")
+    assert (crop["inputs"]["x"], crop["inputs"]["y"], crop["inputs"]["width"]) == (400, 380, 210)
+    (scale,) = nodes_of(graph.nodes, "ImageScale")
+    assert scale["inputs"]["width"] == scale["inputs"]["height"] == 768
+    (text,) = nodes_of(graph.nodes, "TextEncodeQwenImageEditPlus")
+    assert source(graph.nodes, text, "image1") is scale
+
+
 def test_edit_graph_draws_every_job_with_the_models_loaded_once():
     jobs = [
         EditSpec("Keep only the hat.", 3, 11, "run/drafts/edit_1", "Drawing the hat"),

@@ -17,6 +17,7 @@ from wf_create.core.part_prompts import (
     parse_suggestion,
     part_role,
     plain_name,
+    singular,
 )
 
 WITCH = Subject("witch", Kind.PERSON)
@@ -195,3 +196,21 @@ def test_each_problem_has_one_fix_sentence():
     assert "The belt must be erased" in fix_sentence(ITEM_PROBLEM + "belt", "dress")
     # Skin and hair are fixed by editing the drawing, not by a sentence.
     assert fix_sentence("skin", "dress") == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "one"),
+    [
+        ("Boots", "Boot"),
+        ("foxy ears", "foxy ear"),
+        ("Wings", "Wing"),
+        ("Accessories", "Accessory"),
+        ("Dress", "Dress"),
+        ("Shorts", "Shorts"),
+        ("Glasses", "Glasses"),
+        ("Sword", "Sword"),
+        ("Cactus", "Cactus"),
+    ],
+)
+def test_singular_names_one_of_a_pair_but_not_a_one_piece_item(name, one):
+    assert singular(name) == one

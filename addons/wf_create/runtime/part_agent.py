@@ -30,13 +30,19 @@ from ..core.part_prompts import (
     Kind,
     Role,
     Subject,
+    better_side_question,
     body_prompt,
     cleanup_prompt,
     color_question,
+    copies_question,
+    erase_prompt,
+    figure_hair_prompt,
     fix_sentence,
     head_prompt,
     item_prompt,
     item_question,
+    keep_one_prompt,
+    locate_question,
     missing_question,
     near_question,
     parse_items,
@@ -44,13 +50,23 @@ from ..core.part_prompts import (
     part_role,
     piece_of_question,
     plain_name,
+    singular,
     skin_question,
+    uncover_prompt,
     worn_question,
 )
 from ..core.parts_graph import CHECK_SIZE, ITEM_SIZE, PART_SIZE, Question
+from ..core.zoom import Region, close_up, reaches_below
 
 ROUNDS = 3
 MAX_ERASED = 10
+_BOX_TOKENS = 40
+# Room around a part in its close-up. The head's stays tight: with the shoulders in it, a masked
+# boy's head came back with a suit (real PC test).
+_ITEM_MARGIN = 1.6
+_HEAD_MARGIN = 1.4
+# Hair this many times as tall as the head counts as long.
+_LONG_HAIR = 2.0
 _ASKED_ITEMS = 8
 # The judge's close-ups: a 3 x 3 grid of overlapping squares over the framed drawing.
 _TILE = 400
@@ -79,6 +95,7 @@ class Edit:
     label: str
     second: Path | None = None
     size: int = PART_SIZE
+    region: Region | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +119,7 @@ Task = Generator[Request, object, list[Path]]
 class Plan:
     erase: tuple[str, ...]
     worn: bool
+    region: Region | None = None
 
 
 def yes(answer: str) -> bool:
@@ -125,10 +143,14 @@ def plan_item(
     # What to erase: everything worn or held, what touches the part and the card's other rows,
     # less anatomy and anything the vision model calls a piece of the part itself (the armor's
     # breastplate, the dress's belt).
-    ((near, worn),) = yield [
+    ((near, worn, box),) = yield [
         Ask(
             reference,
-            (Question(near_question(part), tokens=60), Question(worn_question(part))),
+            (
+                Question(near_question(part), tokens=60),
+                Question(worn_question(part)),
+                Question(locate_question(part), tokens=_BOX_TOKENS),
+            ),
             False,
         )
     ]
@@ -151,8 +173,11 @@ def plan_item(
         candidates = [
             item for item, answer in zip(candidates, answers, strict=True) if not yes(answer)
         ]
-    wearable = subject.kind is not Kind.OBJECT and yes(worn)
-    return Plan(tuple(candidates), wearable)
+    # Wings and tails are grown, whatever the vision model says: drawn as worn, an angel's white
+    # wings came back dark from the "dark inside lining" sentence (real PC test).
+    grown = part.lower().split()[-1] in ANATOMY
+    wearable = subject.kind is not Kind.OBJECT and yes(worn) and not grown
+    return Plan(tuple(candidates), wearable, close_up(box, PART_SIZE, _ITEM_MARGIN))
 
 
 @dataclass(frozen=True)
@@ -224,6 +249,38 @@ def best_of(attempt: Attempt, count: int) -> Generator[Request, object, list[Pat
     return [image for image, _ in slots]
 
 
+def one_each(
+    part: str, images: list[Path], seed: int, size: int
+) -> Generator[Request, object, list[Path]]:
+    # An item drawn as a pair or set (boots, ears, wings) comes back as one: the vision model
+    # picks the more complete copy and the editor erases the others.
+    one = singular(part)
+    questions = (Question(copies_question(one)), Question(better_side_question(one), tokens=4))
+    answers = yield [Ask(image, questions, framed=False) for image in images]
+    pairs = [
+        (index, "right" if "RIGHT" in said[1].upper() else "left")
+        for index, said in enumerate(answers)
+        if yes(said[0])
+    ]
+    if not pairs:
+        return images
+    kept = yield [
+        Edit(
+            images[index],
+            keep_one_prompt(one, side),
+            1,
+            seed + index,
+            f"Keeping one {one}",
+            size=size,
+        )
+        for index, side in pairs
+    ]
+    result = list(images)
+    for (index, _), drawn in zip(pairs, kept, strict=True):
+        result[index] = drawn[0]
+    return result
+
+
 def _checked(
     attempt: Attempt, images: list[Path]
 ) -> Generator[Request, object, list[tuple[Path, tuple[str, ...]]]]:
@@ -280,9 +337,7 @@ class Drawer:
                     part, BALD_PROMPT, _bald_judge(), seed, count
                 )
             elif living and role is Role.HAIR:
-                tasks[part_key(name, index)] = self._from_head(
-                    part, HAIR_PROMPT, _hair_judge(), seed, count
-                )
+                tasks[part_key(name, index)] = self._hair(part, seed, count)
             elif role is Role.BODY:
                 tasks[part_key(name, index)] = best_of(self._body(part, seed), count)
             else:
@@ -298,38 +353,55 @@ class Drawer:
         *,
         second: Path | None = None,
         size: int = PART_SIZE,
+        region: Region | None = None,
     ) -> Callable[[int, int, str], Edit]:
         def draw(count: int, round_: int, fixes: str) -> Edit:
             label = f"Drawing the {part}"
-            return Edit(image, prompt + fixes, count, seed + 13 * round_, label, second, size)
+            seed_ = seed + 13 * round_
+            return Edit(image, prompt + fixes, count, seed_, label, second, size, region)
 
         return draw
 
-    def _edit_one(self, prompt: str, seed: int, part: str, size: int = PART_SIZE) -> Repair:
+    def _edit_one(
+        self,
+        prompt: str,
+        seed: int,
+        part: str,
+        size: int = PART_SIZE,
+        second: Path | None = None,
+    ) -> Repair:
         def repair(image: Path, number: int) -> Edit:
-            return Edit(image, prompt, 1, seed + number, f"Cleaning the {part}", size=size)
+            label = f"Cleaning the {part}"
+            return Edit(image, prompt, 1, seed + number, label, second, size)
 
         return repair
+
+    def _erasers(
+        self, names: Sequence[str], part: str, seed: int, size: int = PART_SIZE
+    ) -> dict[str, Repair]:
+        # The judge found another row's thing in the drawing: a short edit erases just that,
+        # which keeps the rest of a good drawing instead of drawing it all again.
+        return {
+            ITEM_PROBLEM + name: self._edit_one(erase_prompt(name), seed + 60, part, size)
+            for name in names
+        }
 
     def _item(self, part: str, seed: int, count: int) -> Task:
         plan = yield from plan_item(self.reference, self.subject, part, self.seen, self.known)
         prompt = item_prompt(self.subject, part, plan.erase, plan.worn)
-        repairs = (
-            {
-                SKIN_PROBLEM: self._edit_one(
-                    cleanup_prompt(self.subject, part), seed + 50, part, ITEM_SIZE
-                )
-            }
-            if plan.worn
-            else {}
-        )
+        repairs: dict[str, Repair] = {}
+        if plan.worn:
+            cleanup = cleanup_prompt(self.subject, part)
+            repairs[SKIN_PROBLEM] = self._edit_one(cleanup, seed + 50, part, ITEM_SIZE)
+        repairs |= self._erasers(plan.erase[:_ASKED_ITEMS], part, seed, ITEM_SIZE)
         attempt = Attempt(
-            self._draws(self.reference, prompt, seed, part, size=ITEM_SIZE),
+            self._draws(self.reference, prompt, seed, part, size=ITEM_SIZE, region=plan.region),
             item_judge(plan, part),
             part,
             repairs,
         )
-        return (yield from best_of(attempt, count))
+        images = yield from best_of(attempt, count)
+        return (yield from one_each(part, images, seed + 70, ITEM_SIZE))
 
     def _body(self, part: str, seed: int) -> Attempt:
         if self.subject.kind is Kind.OBJECT:
@@ -344,17 +416,29 @@ class Drawer:
                 else None
             )
             prompt = body_prompt(self.subject, pieces)
-            return Attempt(self._draws(self.reference, prompt, seed, part), judge, part)
-        prompt = body_prompt(self.subject, tuple(self.seen[:MAX_ERASED]))
-        questions = [Question(DRESSED_QUESTION)]
-        tags = [DRESSED_PROBLEM]
-        repairs: dict[str, Repair] = {}
+            erasers = self._erasers(asked, part, seed)
+            return Attempt(self._draws(self.reference, prompt, seed, part), judge, part, erasers)
+        # Every item row comes off, even one the worn list missed or counts as anatomy: an angel
+        # kept her wings and a boy his mask otherwise (real PC tests).
+        listed = tuple(name.lower() for name in self.known if part_role(name) is Role.ITEM)
+        # A hair row is its own part, so the body loses it even on a creature (a long-haired demon
+        # kept hair to its feet otherwise, real PC test).
+        hair = any(part_role(name) is Role.HAIR for name in self.known)
+        erase = tuple(dict.fromkeys([*listed, *self.seen, *(["all of its hair"] if hair else [])]))
+        erase = erase[:MAX_ERASED]
+        prompt = body_prompt(self.subject, erase)
+        asked = listed[:_ASKED_ITEMS]
+        questions = [Question(DRESSED_QUESTION), *(Question(item_question(n)) for n in asked)]
+        tags = [DRESSED_PROBLEM, *(ITEM_PROBLEM + n for n in asked)]
+        repairs = self._erasers(asked, part, seed)
         second = None
         if self.subject.kind is Kind.PERSON:
-            # The mannequin shapes a person's body; the bald edit then takes off the hair the
-            # editor keeps on it (real PC tests).
+            # The mannequin shapes a person's body (real PC tests).
             second = self.tools.mannequin()
-            questions.append(Question(HAIR_QUESTION, _TOP))
+        if self.subject.kind is Kind.PERSON or hair:
+            # The bald edit takes off the hair the editor keeps on the body. The whole picture is
+            # asked: hair down to the feet stayed on a body checked only at the top.
+            questions.append(Question(HAIR_QUESTION))
             tags.append(HAIR_PROBLEM)
             repairs[HAIR_PROBLEM] = self._edit_one(BALD_PROMPT, seed + 50, part)
         judge = Judge(tuple(questions), tuple(tags))
@@ -363,10 +447,35 @@ class Drawer:
         )
 
     def _head_with_hair(self, seed: int) -> Task:
-        judge = Judge((Question(COVERED_QUESTION),), (COVERED_PROBLEM,))
+        # Every item row is asked about too, and erased alone if the head still shows it.
+        listed = [name.lower() for name in self.known if part_role(name) is Role.ITEM]
+        asked = listed[:_ASKED_ITEMS]
+        judge = Judge(
+            (Question(COVERED_QUESTION), *(Question(item_question(n)) for n in asked)),
+            (COVERED_PROBLEM, *(ITEM_PROBLEM + n for n in asked)),
+        )
         prompt = head_prompt(self.subject)
-        attempt = Attempt(self._draws(self.reference, prompt, seed, "head"), judge, "head")
+        located = Question(locate_question("head"), tokens=_BOX_TOKENS)
+        ((box,),) = yield [Ask(self.reference, (located,), False)]
+        region = close_up(box, PART_SIZE, _HEAD_MARGIN)
+        fix = self._edit_one(uncover_prompt(self.subject), seed + 50, "head", second=self.reference)
+        uncover = {COVERED_PROBLEM: fix, **self._erasers(asked, "head", seed)}
+        attempt = Attempt(
+            self._draws(self.reference, prompt, seed, "head", region=region), judge, "head", uncover
+        )
         return (yield from best_of(attempt, 1))
+
+    def _hair(self, part: str, seed: int, count: int) -> Task:
+        # Hair much longer than the head is drawn from a close-up of all of it; drawn from the
+        # head it came out cut at the shoulders (real PC test). Shorter hair comes from the head.
+        boxes = (Question(locate_question(name), tokens=_BOX_TOKENS) for name in ("hair", "head"))
+        ((hair, head),) = yield [Ask(self.reference, tuple(boxes), False)]
+        if not reaches_below(hair, head, _LONG_HAIR):
+            return (yield from self._from_head(part, HAIR_PROMPT, _hair_judge(), seed, count))
+        region = close_up(hair, PART_SIZE, _ITEM_MARGIN)
+        prompt = figure_hair_prompt(self.subject)
+        draws = self._draws(self.reference, prompt, seed, part, region=region)
+        return (yield from best_of(Attempt(draws, _hair_judge(), part), count))
 
     def _from_head(self, part: str, prompt: str, judge: Judge, seed: int, count: int) -> Task:
         (head,) = yield Wait(HEAD_TASK)

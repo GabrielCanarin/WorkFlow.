@@ -1,11 +1,11 @@
 # Keeps the panel and the canvas cards fresh while a job or the background downloads run:
-# a timer tags the 3D viewport sidebar and the node editor.
+# a timer tags the 3D viewport sidebar and the node editor, whose header holds Play and Pause.
 import bpy
 
 from . import state
 
 INTERVAL_SECONDS = 1.0
-_REGIONS = {"VIEW_3D": "UI", "NODE_EDITOR": "WINDOW"}
+_REGIONS = {"VIEW_3D": {"UI"}, "NODE_EDITOR": {"WINDOW", "HEADER"}}
 
 
 def _windows() -> list[bpy.types.Window]:
@@ -21,7 +21,7 @@ def redraw_all() -> None:
             if wanted is None:
                 continue
             for region in area.regions:
-                if region.type == wanted:
+                if region.type in wanted:
                     region.tag_redraw()
 
 

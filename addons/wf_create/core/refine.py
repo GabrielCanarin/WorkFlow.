@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from .graphs import (
+    REFINED_FACE_CAP,
     GraphBuilder,
     Link,
     MeshRequest,
@@ -18,7 +19,6 @@ from .graphs import (
 )
 from .profiles import Profile
 
-REFINED_FACE_CAP = 1_000_000
 # Local to this stage: which refiner made the mesh, read back by the 3D card's label.
 REFINER_KEY = "wf_refiner"
 _HI3D_STEPS = 25

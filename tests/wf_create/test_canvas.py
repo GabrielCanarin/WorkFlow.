@@ -278,18 +278,14 @@ def test_mesh_card_without_refine_draws_the_final_faces_over_the_height(canvas_f
     assert props[:3] == ["refine", "final_faces", "target_height"]
 
 
-@pytest.mark.parametrize(
-    ("refiner", "label"), [("hi3d", "Refined with Hi3D"), ("direct3d", "Refined with Direct3D")]
-)
-def test_mesh_card_names_the_refiner_of_its_last_mesh(canvas_file, monkeypatch, refiner, label):
+def test_mesh_card_offers_to_select_its_last_mesh_without_any_text(canvas_file, monkeypatch):
     mesh = bpy.data.objects.new("Refined", bpy.data.meshes.new("Refined"))
     bpy.context.scene.collection.objects.link(mesh)
-    mesh["wf_refiner"] = refiner
+    mesh["wf_refiner"] = "hi3d"
     calls = draw_mesh_card(canvas_file, monkeypatch, last_mesh=mesh)
 
-    assert ("label", label) in calls
-    assert ("label", "Refined  ·  0 faces") in calls
     assert ("operator", "wf_create.select_mesh") in calls
+    assert not [call for call in calls if call[0] == "label"]
 
 
 def test_mesh_card_hides_a_mesh_removed_from_the_scene(canvas_file, monkeypatch):
@@ -298,14 +294,6 @@ def test_mesh_card_hides_a_mesh_removed_from_the_scene(canvas_file, monkeypatch)
     calls = draw_mesh_card(canvas_file, monkeypatch, last_mesh=mesh)
 
     assert ("operator", "wf_create.select_mesh") not in calls
-    assert ("label", "Refined with Hi3D") not in calls
-
-
-def test_mesh_card_names_no_refiner_for_an_unrefined_mesh(canvas_file, monkeypatch):
-    mesh = bpy.data.objects.new("Draft", bpy.data.meshes.new("Draft"))
-    calls = draw_mesh_card(canvas_file, monkeypatch, last_mesh=mesh)
-
-    assert not any(kind == "label" and "Refined" in str(text) for kind, text in calls)
 
 
 class RunningJob:
@@ -372,7 +360,7 @@ def test_image_card_loads_the_thumbnail_of_its_file(canvas_file, make_image, mon
     image.draw_buttons(bpy.context, layout)
 
     assert loaded == [str(path)]
-    assert ("label", "shark.png") in layout.calls
+    assert not [call for call in layout.calls if call[0] == "label"]
     assert ("operator", "wf_create.load_image") in layout.calls
     assert ("operator", "wf_create.paste_image") in layout.calls
 
@@ -395,34 +383,19 @@ def test_views_card_draws_the_users_side_and_the_three_others(canvas_file, monke
     props = [name for kind, name in calls if kind == "prop"]
     labels = [text for kind, text in calls if kind == "label"]
     assert props == ["reference", "use", "use", "use"]
-    assert "Front (your image)" in labels
+    assert labels[0] == "Front"
     assert ("operator", "wf_create.generate_views") in calls
     assert ("operator", "wf_create.load_view") not in calls
     icons = [value for kind, value in calls if kind == "icon"]
     assert len(icons) == 4
 
 
-def test_mesh_card_says_how_many_views_it_uses(canvas_file, monkeypatch, tmp_path):
-    tree = ensure_canvas(canvas_file)
-    image, mesh = cards_of(tree)
-    views = tree.nodes.new(cards.WF_CreateNodeViews.bl_idname)
-    tree.links.new(image.outputs[0], views.inputs[0])
-    tree.links.new(views.outputs[0], mesh.inputs[0])
-    views.views[2].path = str(tmp_path / "back.png")
-    views.views[2].made_from = views.stamp()
-    monkeypatch.setattr(cards.state, "job", None)
-    layout = LayoutDouble()
-
-    mesh.draw_buttons(bpy.context, layout)
-
-    assert ("label", "From your image and 1 more view(s)") in layout.calls
-
-
-def test_views_card_without_an_image_asks_for_one(canvas_file, monkeypatch):
+def test_views_card_without_an_image_writes_no_hint(canvas_file, monkeypatch):
     calls = draw_views_card(canvas_file, monkeypatch, wired=False)
 
     labels = [text for kind, text in calls if kind == "label"]
-    assert "Connect an Image card" in labels
+    assert "Connect an Image card" not in labels
+    assert ("operator", "wf_create.generate_views") in calls
 
 
 def test_texture_card_draws_size_maps_and_its_own_generate(canvas_file, monkeypatch):

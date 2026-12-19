@@ -205,9 +205,10 @@ def item_prompt(subject: Subject, part: str, erase: tuple[str, ...], worn: bool)
     prompt = (
         f"Erase the {subject.name} from image 1 and keep ONLY the {part}, in exactly the same "
         f"place, pose, size and shape as in image 1. Erase the body and the {removed}. The "
-        f"{part}: copy it exactly as it looks in image 1, with the same colors, materials and "
-        f"every detail. Anything that was in front of the {part} is removed, and the {part} "
-        "behind it is completed the way it continues, never with the removed things painted on it."
+        f"{part}: copy it exactly as it looks in image 1, with the same outline, colors, materials "
+        "and every detail, adding no piece it does not have there. Anything that was in front of "
+        f"the {part} is removed, and the {part} behind it is completed the way it continues, "
+        "never with the removed things painted on it."
     )
     if worn:
         prompt += (
@@ -275,6 +276,32 @@ def head_prompt(subject: Subject) -> str:
     )
 
 
+def uncover_prompt(subject: Subject) -> str:
+    # Run on the drawn head: from the whole figure the editor keeps a full mask as the face (real
+    # PC test), but asked alone on the head it takes the mask off.
+    # Image 2 is the whole figure: alone, "a natural face" came back as a realistic adult on a
+    # stylised child (real PC test).
+    return (
+        f"Take off everything the {subject.name} in image 1 wears on the head and face: remove the "
+        "whole mask, hat, helmet or hood, with everything attached to it, and draw the face that "
+        f"was hidden under it, with its own skin, eyes, nose and mouth, and no clothes. It is the "
+        f"face of the {subject.name} in image 2: the same art style, rendering, age and "
+        "proportions. Any part of the face already showing in image 1 stays exactly as it is. "
+        "Keep the hair, head shape and skin color exactly the same." + _LOOK
+    )
+
+
+def figure_hair_prompt(subject: Subject) -> str:
+    # Long hair is drawn from the whole figure: from the drawn head it was cut at the shoulders.
+    return (
+        f"Erase the face, head, ears, neck and the whole body of the {subject.name} in image 1, "
+        "with everything it wears, and keep ONLY its hair, in exactly the same place, shape, full "
+        "length down to its ends, volume, strands and color. Draw it like an empty wig with no "
+        "head or body inside: where the face, head and body were you see the dark inside of the "
+        "hair at the back, never skin or a face." + _LOOK
+    )
+
+
 BALD_PROMPT = (
     "Make the person in image 1 completely bald: remove all of the hair, showing a smooth bald "
     "scalp with the natural round head shape and the ears. Keep the face, eyes, eyebrows, "
@@ -307,6 +334,14 @@ def skin_question(part: str) -> str:
     )
 
 
+def erase_prompt(item: str) -> str:
+    # The short fix for something that should not be in a drawing: only that thing goes.
+    return (
+        f"Erase the {item} from image 1 completely, and fill where it was the way the rest "
+        "continues. Keep everything else exactly as it is." + _LOOK
+    )
+
+
 def item_question(item: str) -> str:
     return f"Is there {_a(item)} anywhere in this picture?" + YES_NO
 
@@ -325,13 +360,60 @@ def missing_question(part: str) -> str:
     )
 
 
+# Plural names of things that are one piece, so they are never split into "one of them".
+_ONE_PIECE = frozenset(
+    ["pants", "shorts", "trousers", "jeans", "leggings", "tights", "overalls", "glasses", "goggles"]
+)
+
+
+def singular(name: str) -> str:
+    # One of a pair or set ("boots" -> "boot", "foxy ears" -> "foxy ear") for the keep-one step.
+    *words, last = name.split() or [""]
+    lowered = last.lower()
+    if lowered in _ONE_PIECE or not lowered.endswith("s") or lowered.endswith(("ss", "us")):
+        return name
+    last = last[:-3] + "y" if lowered.endswith("ies") else last[:-1]
+    return " ".join([*words, last])
+
+
+def locate_question(part: str) -> str:
+    return (
+        f"Locate the {part} in this image. Answer only with its bounding box as [x1, y1, x2, y2] "
+        "in 0 to 1000 coordinates."
+    )
+
+
+def copies_question(one: str) -> str:
+    return (
+        f"Does this picture show two or more copies of the same {one} (such as a left and a right "
+        "one)?" + YES_NO
+    )
+
+
+def better_side_question(one: str) -> str:
+    return (
+        f"Which {one} is more complete and less hidden, the LEFT one or the RIGHT one? Answer only "
+        "LEFT or RIGHT."
+    )
+
+
+def keep_one_prompt(one: str, side: str) -> str:
+    # Erasing the other copies keeps the chosen one exactly as drawn (real PC tests: boots, ears).
+    other = "left" if side == "right" else "right"
+    return (
+        f"Erase the {other} {one} completely and paint its place plain white. Keep only the "
+        f"{side} {one}, exactly as it is: same position, size, shape, colors and details. Only one "
+        f"{one} remains, on a plain white background."
+    )
+
+
 HAIR_QUESTION = "Is there any hair on this head?" + YES_NO
 FACE_QUESTION = (
     "This is a close-up of part of a wig. Is there a human face, eye, nose, mouth or bare skin in "
     "it?" + YES_NO
 )
 COVERED_QUESTION = (
-    "Is there a hat, helmet, hood, armor, collar or clothing in this picture?" + YES_NO
+    "Is there a mask, hat, helmet, hood, armor, collar or clothing in this picture?" + YES_NO
 )
 DRESSED_QUESTION = (
     "Is this body wearing any clothes, armor, shoes, socks, hat, helmet or jewelry?" + YES_NO
@@ -356,7 +438,10 @@ def fix_sentence(problem: str, part: str) -> str:
         COLOR_PROBLEM: f" The {part} keeps exactly the same colors as in image 1.",
         MISSING_PROBLEM: f" Draw the whole {part}, complete, with no piece missing or cut off.",
         DRESSED_PROBLEM: " Nothing may be worn: no clothes, armor, shoes, socks or jewelry.",
-        COVERED_PROBLEM: " Nothing may cover the head or neck: no hat, helmet, hood or collar.",
+        COVERED_PROBLEM: (
+            " Nothing may cover the face, head or neck: no mask, hat, helmet, hood, collar or "
+            "clothes; the bare face shows."
+        ),
     }.get(problem, "")
 
 

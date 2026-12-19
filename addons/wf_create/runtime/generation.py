@@ -49,6 +49,18 @@ class TextureResult:
     maps: dict[MapKind, Path]
 
 
+@dataclass(frozen=True)
+class Shaped:
+    # A mesh shaped for refining, kept on its card so a pause between the two loses neither.
+    glb: Path
+    crop: Path
+    refiner: Refiner
+    # What the refiner starts from; None when the engine saved no raw mesh for Hi3D.
+    source: Path | None
+    # The simplified clean mesh, kept if refining fails or tears.
+    fallback: Path
+
+
 def run_mesh(  # noqa: PLR0913, PLR0917 - the plan's interface plus keyword-only knobs
     client: ComfyClient,
     graph: Graph,
@@ -62,51 +74,154 @@ def run_mesh(  # noqa: PLR0913, PLR0917 - the plan's interface plus keyword-only
     timeout: float = 900.0,
     poll_seconds: float = 1.0,
 ) -> MeshResult:
+    knobs = {"timeout": timeout, "poll_seconds": poll_seconds}
+    first_report = report if refine_with is None else _scaled(report, 0.0, _FIRST_GRAPH_SHARE)
+    outputs, uploaded = _shape(client, graph, image, views, first_report, cancelled, **knobs)
+    if refine_with is None:
+        return _result(outputs, graph, output_root)
+    shaped = _shaped(outputs, graph, output_root)
+    return _refined(
+        client,
+        refine_with(shaped.refiner),
+        uploaded,
+        shaped,
+        output_root,
+        _scaled(report, _FIRST_GRAPH_SHARE, 1.0),
+        cancelled,
+        free=True,
+        **knobs,
+    )
+
+
+def shape_mesh(  # noqa: PLR0913, PLR0917 - the plan's interface plus keyword-only knobs
+    client: ComfyClient,
+    graph: Graph,
+    image: Path,
+    output_root: Path,
+    report: Report,
+    cancelled: Cancelled,
+    *,
+    views: Sequence[Path] = (),
+    timeout: float = 900.0,
+    poll_seconds: float = 1.0,
+) -> Shaped:
+    outputs, _ = _shape(
+        client, graph, image, views, report, cancelled, timeout=timeout, poll_seconds=poll_seconds
+    )
+    return _shaped(outputs, graph, output_root)
+
+
+def refine_mesh(  # noqa: PLR0913, PLR0917 - the plan's interface plus keyword-only knobs
+    client: ComfyClient,
+    graph: RefineGraph,
+    image: Path,
+    shaped: Shaped,
+    output_root: Path,
+    report: Report,
+    cancelled: Cancelled,
+    *,
+    free: bool,
+    timeout: float = 900.0,
+    poll_seconds: float = 1.0,
+) -> MeshResult:
+    check_cancel(cancelled)
+    uploaded = client.upload_image(image) if shaped.source is not None else ""
+    return _refined(
+        client,
+        graph,
+        uploaded,
+        shaped,
+        output_root,
+        report,
+        cancelled,
+        free=free,
+        timeout=timeout,
+        poll_seconds=poll_seconds,
+    )
+
+
+def _shape(  # noqa: PLR0913, PLR0917 - one graph run's context plus keyword-only knobs
+    client: ComfyClient,
+    graph: Graph,
+    image: Path,
+    views: Sequence[Path],
+    report: Report,
+    cancelled: Cancelled,
+    *,
+    timeout: float,
+    poll_seconds: float,
+) -> tuple[dict, str]:
     # The image is the pose view, which the refiner also reads; views follow it in the loads.
     images = (image, *views)
     if len(images) != len(graph.loads):
         raise GenerationError(f"The mesh graph takes {len(graph.loads)} images, got {len(images)}.")
-    first_report = report if refine_with is None else _scaled(report, 0.0, _FIRST_GRAPH_SHARE)
     check_cancel(cancelled)
-    first_report(0.0, "Uploading the image")
+    report(0.0, "Uploading the image")
     # Uploads overwrite by name, so views that share a file name get one each.
     names = [
         client.upload_image(path, f"view{index}_{path.name}" if index else None)
         for index, path in enumerate(images)
     ]
-    uploaded = names[0]
     nodes = graph.nodes
     for load, name in zip(graph.loads, names, strict=True):
         nodes = {**nodes, load: {**nodes[load], "inputs": {**nodes[load]["inputs"], "image": name}}}
     outputs = run_graph(
-        client,
-        nodes,
-        graph.weights,
-        first_report,
-        cancelled,
-        timeout=timeout,
-        poll_seconds=poll_seconds,
+        client, nodes, graph.weights, report, cancelled, timeout=timeout, poll_seconds=poll_seconds
     )
-    result = MeshResult(
+    return outputs, names[0]
+
+
+def _result(outputs: dict, graph: Graph, output_root: Path) -> MeshResult:
+    return MeshResult(
         glb=output_file(outputs, graph.mesh_node, ("3d", "images"), "mesh", output_root),
         crop=output_file(outputs, graph.crop_node, ("images",), "crop", output_root),
     )
-    if refine_with is None:
-        return result
 
+
+def _shaped(outputs: dict, graph: Graph, output_root: Path) -> Shaped:
+    result = _result(outputs, graph, output_root)
     refiner = _verdict(outputs, graph.judge_node)
-    try:
-        source = result.glb
-        if refiner is Refiner.HI3D and graph.coarse_node is not None:
+    fallback = result.glb
+    if graph.fallback_node is not None:
+        fallback = output_file(
+            outputs, graph.fallback_node, ("3d",), "simplified mesh", output_root
+        )
+    source = result.glb
+    if refiner is Refiner.HI3D and graph.coarse_node is not None:
+        try:
             source = output_file(outputs, graph.coarse_node, ("3d",), "raw mesh", output_root)
-        client.free()
+        except GenerationError:
+            source = None
+    return Shaped(result.glb, result.crop, refiner, source, fallback)
+
+
+def _refined(  # noqa: PLR0913, PLR0917 - one refine's context plus keyword-only knobs
+    client: ComfyClient,
+    graph: RefineGraph,
+    uploaded: str,
+    shaped: Shaped,
+    output_root: Path,
+    report: Report,
+    cancelled: Cancelled,
+    *,
+    free: bool,
+    timeout: float,
+    poll_seconds: float,
+) -> MeshResult:
+    kept = MeshResult(glb=shaped.fallback, crop=shaped.crop)
+    label = shaped.refiner.label
+    try:
+        if shaped.source is None:
+            raise GenerationError("The engine saved no raw mesh to refine.")
+        if free:
+            client.free()
         refined = _refine(
             client,
-            refine_with(refiner),
+            graph,
             uploaded,
-            source,
+            shaped.source,
             output_root,
-            _scaled(report, _FIRST_GRAPH_SHARE, 1.0),
+            report,
             cancelled,
             timeout=timeout,
             poll_seconds=poll_seconds,
@@ -114,10 +229,9 @@ def run_mesh(  # noqa: PLR0913, PLR0917 - the plan's interface plus keyword-only
     except (GenerationError, EngineError) as error:
         # The clean mesh is already made; a failed refiner should not cost the user the whole run.
         return replace(
-            result,
-            warning=f"Refining with {refiner.label} failed, kept the unrefined mesh: {error}",
+            kept, warning=f"Refining with {label} failed, kept the unrefined mesh: {error}"
         )
-    return replace(result, glb=refined, refiner=refiner, unrefined=result.glb)
+    return replace(kept, glb=refined, refiner=shaped.refiner, unrefined=shaped.fallback)
 
 
 def _refine(  # noqa: PLR0913, PLR0917 - one refine run's context plus two keyword-only knobs
@@ -135,7 +249,10 @@ def _refine(  # noqa: PLR0913, PLR0917 - one refine run's context plus two keywo
     check_cancel(cancelled)
     report(0.0, "Uploading the mesh")
     nodes = filled(graph.nodes, "LoadImage", "image", image)
-    nodes = filled(nodes, "Load3DAdvanced", "model_file", client.upload_model(mesh))
+    # Load3D's result is cached by file name, and every run saves coarse_00001_.glb: one name
+    # gave the first part's mesh to every refine of a Play run (real PC run).
+    name = f"{mesh.parent.name}_{mesh.name}"
+    nodes = filled(nodes, "Load3DAdvanced", "model_file", client.upload_model(mesh, name))
     outputs = run_graph(
         client, nodes, graph.weights, report, cancelled, timeout=timeout, poll_seconds=poll_seconds
     )

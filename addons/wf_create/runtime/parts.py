@@ -71,6 +71,7 @@ class EngineTools:
                     edit.label,
                     edit.second is not None,
                     edit.size,
+                    edit.region,
                 )
             )
         images = [

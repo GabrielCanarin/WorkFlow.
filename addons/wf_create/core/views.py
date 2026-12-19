@@ -1,14 +1,16 @@
 # The Views card's sides of an object and the ComfyUI graph that draws the missing ones from the
-# user's image with Qwen Image Edit and its camera angles LoRA.
+# user's image with Qwen Image Edit and its camera angles LoRA, cut out on white going in and out.
 from dataclasses import dataclass
 
-from .graphs import GraphBuilder, scaled_to_megapixel
-from .parts_graph import EDIT_STEPS, image_editor
+from .graphs import GraphBuilder, background_remover, scaled_to_megapixel
+from .parts_graph import EDIT_STEPS, PART_SIZE, cut_out, image_editor
 from .sides import VIEW_ORDER, View
 
 ANGLES_LORA = "qwen-image-edit-2511-multiple-angles-lora.safetensors"
 # The strength the earlier AZE add-on settled on, kept for the real PC tests.
 _ANGLES_STRENGTH = 0.9
+# A dark or busy background turned with the object came back as black edges around the views.
+_VIEW_PAD = 1.1
 
 
 # The angles LoRA turns the camera from wherever the source image was taken.
@@ -54,8 +56,10 @@ def views_graph(request: ViewsRequest) -> ViewsGraph:
     builder = GraphBuilder()
     # The engine names the uploaded image; the run fills it in before queueing the graph.
     image = builder.add("LoadImage", {"image": ""})
+    remover = background_remover(builder, 1, "Removing the background")
+    framed = cut_out(builder, [image, 0], remover, PART_SIZE, _VIEW_PAD)
     model, encoder, vae = image_editor(builder, [(ANGLES_LORA, _ANGLES_STRENGTH)])
-    scaled = scaled_to_megapixel(builder, [image, 0])
+    scaled = scaled_to_megapixel(builder, [framed, 0])
     source = {"clip": [encoder, 0], "vae": [vae, 0], "image1": [scaled, 0]}
     negative = builder.add("TextEncodeQwenImageEditPlus", source | {"prompt": ""})
     latent = builder.add("VAEEncode", {"pixels": [scaled, 0], "vae": [vae, 0]})
@@ -83,10 +87,11 @@ def views_graph(request: ViewsRequest) -> ViewsGraph:
             f"Drawing the {target.label.lower()} view",
         )
         decoded = builder.add("VAEDecode", {"samples": [sampled, 0], "vae": [vae, 0]})
+        view = cut_out(builder, [decoded, 0], remover, PART_SIZE, _VIEW_PAD)
         saves[target] = builder.add(
             "SaveImage",
             {
-                "images": [decoded, 0],
+                "images": [view, 0],
                 "filename_prefix": f"{request.prefix}view_{target.value.lower()}",
             },
         )

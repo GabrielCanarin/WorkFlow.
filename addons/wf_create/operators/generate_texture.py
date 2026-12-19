@@ -21,8 +21,9 @@ from ..canvas.cards import (
     upstream,
     wired_image,
 )
-from ..canvas.tree import find_card
+from ..canvas.tree import find_card, mark_stage
 from ..core import contract
+from ..core.flow import Stage
 from ..core.graphs import SEED_LIMIT
 from ..core.profiles import Profile
 from ..core.texture_graph import TextureRequest
@@ -163,6 +164,7 @@ class WF_CREATE_OT_generate_texture(bpy.types.Operator):
             return {"CANCELLED"}
 
         card.run_token = token
+        mark_stage(card.id_data, Stage.TEXTURE)
         card.error = ""
         pending = _Pending(token, card.id_data.name, card.name, obj.name, exported, run)
         completion.watch(functools.partial(finish_texture, pending))

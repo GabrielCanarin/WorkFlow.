@@ -111,6 +111,11 @@ def swap_mesh(obj: bpy.types.Object, mesh: bpy.types.Mesh, centre: Vector) -> No
     mesh.name = name
 
 
+def painted(obj: bpy.types.Object) -> bool:
+    # Whether the Texture card already gave the object its material.
+    return any(material is not None and material.get(OWNER_KEY) for material in obj.data.materials)
+
+
 def paint_id(obj: bpy.types.Object) -> str:
     # A stable id for the object's maps and material, so renaming it keeps them.
     value = obj.get(PAINT_ID_KEY)

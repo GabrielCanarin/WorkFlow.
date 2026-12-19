@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import bpy
-from bpy.props import StringProperty
+from bpy.props import BoolProperty, EnumProperty, StringProperty
 
 from .. import completion, state
 from ..canvas.cards import (
@@ -18,12 +18,13 @@ from ..canvas.cards import (
     removes_background,
     wired_image,
 )
-from ..canvas.tree import find_card
+from ..canvas.tree import find_card, mark_stage
+from ..core.flow import Stage
 from ..core.graphs import SEED_LIMIT, MeshRequest
 from ..core.profiles import Profile
-from ..core.refine import REFINER_KEY, tore
+from ..core.refine import REFINER_KEY, Refiner, tore
 from ..core.sides import View, ordered
-from ..runtime.generation import MeshResult
+from ..runtime.generation import MeshResult, Shaped
 from ..runtime.jobs import JobState, Outcome
 from ..services.importer import MeshPlacement, discard_imported, place_mesh
 from ..services.mesh_data import tunnels
@@ -127,8 +128,44 @@ def finish_generation(pending: _Pending, finished: JobState) -> None:
         return
     card.last_mesh = generated
     card.error = warning or ""
+    _keep_shaped(card, None)
     if bpy.ops.ed.undo_push.poll():
         bpy.ops.ed.undo_push(message=f"Generate {generated.name}")
+
+
+def finish_shape(pending: _Pending, run: state.Run[Shaped], finished: JobState) -> None:
+    card = find_card(bpy.context.blend_data, pending.tree, pending.node, WF_CreateNodeMesh)
+    if card is None or card.run_token != pending.token:
+        return
+    card.run_token = ""
+    if finished.outcome is Outcome.CANCELLED:
+        return
+    if finished.outcome is not Outcome.DONE or run.result is None:
+        card.error = finished.error or "The generation failed without saying why."
+        return
+    _keep_shaped(card, run.result)
+
+
+def _keep_shaped(card: bpy.types.Node, shaped: Shaped | None) -> None:
+    kept = card.shaped
+    kept.glb = str(shaped.glb) if shaped else ""
+    kept.crop = str(shaped.crop) if shaped else ""
+    kept.refiner = shaped.refiner.value if shaped else ""
+    kept.source = str(shaped.source) if shaped and shaped.source else ""
+    kept.fallback = str(shaped.fallback) if shaped else ""
+
+
+def _kept_shape(card: bpy.types.Node) -> Shaped:
+    kept = card.shaped
+    if not kept.glb or not Path(kept.glb).is_file():
+        raise ValueError("Shape the mesh on this 3D card first.")
+    return Shaped(
+        Path(kept.glb),
+        Path(kept.crop),
+        Refiner(kept.refiner),
+        Path(kept.source) if kept.source else None,
+        Path(kept.fallback),
+    )
 
 
 class WF_CREATE_OT_generate(bpy.types.Operator):
@@ -139,6 +176,18 @@ class WF_CREATE_OT_generate(bpy.types.Operator):
 
     tree_name: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
     node_name: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    # Play shapes every 3D card before refining any, each in its own job, so each model loads
+    # once and a pause loses only the step it stopped.
+    step: EnumProperty(
+        items=(
+            ("ALL", "All", "Shape and refine"),
+            ("SHAPE", "Shape", "Shape the mesh and keep it on the card for its refine"),
+            ("REFINE", "Refine", "Refine the mesh the card shaped"),
+        ),
+        default="ALL",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+    free_first: BoolProperty(default=True, options={"HIDDEN", "SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
@@ -164,16 +213,29 @@ class WF_CREATE_OT_generate(bpy.types.Operator):
                 refine=card.refine,
                 views=views,
             )
-            run, note = state.start_generation(request, path, profile, token, paths[1:])
+            step = self.step if card.refine else "ALL"
+            if step == "SHAPE":
+                run, note = state.start_shape(request, path, profile, token, paths[1:])
+            elif step == "REFINE":
+                shaped = _kept_shape(card)
+                run, note = state.start_refine(
+                    request, path, shaped, profile, token, free=self.free_first
+                )
+            else:
+                run, note = state.start_generation(request, path, profile, token, paths[1:])
         except (RuntimeError, ValueError, OSError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
 
         card.run_token = token
+        mark_stage(card.id_data, Stage.MESH)
         card.error = ""
         placement = _placement(context, card, path)
         pending = _Pending(token, card.id_data.name, card.name, context.scene.name, placement, run)
-        completion.watch(functools.partial(finish_generation, pending))
+        if step == "SHAPE":
+            completion.watch(functools.partial(finish_shape, pending, run))
+        else:
+            completion.watch(functools.partial(finish_generation, pending))
         if note is not None:
             self.report({"WARNING"}, note)
         self.report({"INFO"}, f"Generating a 3D model from {path.name}")

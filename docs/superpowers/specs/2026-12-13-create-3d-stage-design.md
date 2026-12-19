@@ -105,11 +105,13 @@ One canvas, in the style of a design board: the whole flow as cards linked by wi
 - Each card shows the result thumbnail, the model used, automatic choices with their reason and the estimated time. Clicking a card opens its settings; the top bar stays visible.
 - Dropping an image on the canvas creates an Image card; dropping one on an existing Image card adds an extra view.
 - Variations sit side by side; the chosen one is highlighted, the others are dimmed. Each part becomes its own branch with its own refiner. Duplicating a card creates a branch to compare settings side by side.
-- "Run all" runs the flow; "Redo" on a card runs it and its dependents. Before running, the canvas shows time and disk estimates. A running card shows progress and remaining time; cancel works and Blender stays responsive. A changed card and its dependents are marked out of date.
+- Three buttons centred on the canvas header run the flow, one card at a time, top to bottom. **Play** takes each image apart (a Parts card replaces the untouched 3D and Texture cards; one variation per part; an image with nothing to take apart goes whole into Views), then runs every Views, 3D and Texture card. **Next Step** runs every card of the type after the last type that ran, by Play or by hand (Parts → Views → 3D → Texture, then back to Parts). **Pause** cancels the running card and frees the graphics card; Play or Next Step carries on, starting the interrupted card over. A running card shows progress; cancel works and Blender stays responsive. A changed source marks its views out of date.
+- Generating parts wires each new Part card into its own Views, 3D and Texture cards; Views asks for the back view only.
+- Cards show only errors, warnings and progress: no hints or captions. There is no history; meshes land in the scene and the user deletes what they do not want.
 - First run: shows disk space, downloads engine and models with per-file progress, resumes after a dropped connection, shows the detected GPU and warns on non-NVIDIA cards.
 - Errors appear on the failing card in plain language with an action ("Out of video memory. Try the Light profile?").
-- The canvas is saved in the `.blend` with images, meshes and parameters.
-- UI text is English, with pt-BR through Blender's translation system.
+- The canvas is saved in the `.blend` with its meshes and parameters. On save, the chosen image of each part and each pasted image are copied to `references/` beside the `.blend`; textures live in `textures/<object>/`. Everything else the engine makes (variations, views, run folders) and the textures of meshes no longer in any scene wait in a temporary folder beside the engine and are deleted after 7 days, when Blender starts. A mesh whose refinement failed or tore falls back on the clean mesh cut to the refined face count (1M).
+- UI text is English only.
 - Advanced mode (later): same canvas with more options, such as swapping a card's model.
 
 ## Architecture
@@ -202,7 +204,7 @@ Decided with the maintainer on 2026-12-13, in the brainstorming for phase 4. The
 | Topic | Decision |
 |---|---|
 | Where | A **Refine** checkbox on the 3D card, on by default. There is no Refine card. With Refine off the 3D card works as in phase 2 (Pixal3D, then decimation to Final Faces) |
-| Faces | With Refine on, Final Faces is hidden: the mesh keeps the refiner's detail, capped at 1,000,000 faces for both refiners. Both refiners leave holes in thin parts, so the refined mesh is closed again as one solid (`RemeshMesh` solid as in AZE, closed at Hi3D's own grid, Direct3D at the profile's base grid). Hi3D runs at 1024 (fp8) on Standard and Strong and 512 on Light. Every remesh smooths 2 passes: 20 left a refined dress like putty, its lacing and seams gone. Hi3D refines the 512 Pixal3D mesh rebuilt as an open surface (`RemeshMesh` udf at 512), which graph 1 also saves: given the closed mesh it tears thin cloth, and given the raw mesh it draws flat plates and then decimated to the cap |
+| Faces | With Refine on, Final Faces is hidden: the mesh keeps the refiner's detail, capped at 1,000,000 faces for both refiners. Both refiners leave holes in thin parts, so the refined mesh is closed again as one solid (`RemeshMesh` solid as in AZE, closed at Hi3D's own grid, Direct3D at the profile's base grid). Hi3D runs at 1024 (fp8) on Standard and Strong and 512 on Light. Every remesh smooths 2 passes: 20 left a refined dress like putty, its lacing and seams gone. Hi3D refines the raw 512 Pixal3D mesh, which graph 1 also saves, as Hi3D's own example workflow does: given the closed mesh it tears thin cloth, and given the mesh rebuilt as an open surface (`RemeshMesh` udf) its 1024 pass shreds thick bodies such as a sitting dog and then decimated to the cap |
 | Judge | Automatic and hidden. A vision-language model looks at the cleaned image and answers `HARD` (rigid manufactured parts: vehicles, tools, furniture, lamps, weapons, armor) or `ORGANIC` (people, animals, creatures, cloth, plants). HARD uses Direct3D, ORGANIC uses Hi3D. Anything else, or no answer, counts as ORGANIC. No menu to override; the card only shows which refiner ran |
 | Judge model | `qwen3vl_4b_fp8_scaled` from `Comfy-Org/Qwen3-VL` (Apache-2.0, 5.2 GB), run by ComfyUI's native `TextGenerate` with sampling off and at most 8 tokens. Measured on a real Windows PC with the 4 test images: 4 of 4 right, about 10 s each |
 | Profiles | Light: no judge, Hi3D 512. Standard and Strong: judge, Hi3D 1024 (fp8 transformers) or Direct3D 1024 then 1536 |
@@ -261,7 +263,7 @@ Each phase ships in its own pull requests and closes only when it meets its done
 | 3 | Texture: a Texture card paints the 3D card's mesh with UltraTex (color, metal, roughness) and baked AO | The car comes out black and the lantern with its brass, as in the tests |
 | 4 | Automatic refinement: judge per part, Hi3D and Direct3D, decimation and memory release | The judge gets hard and organic right on the test set and nothing freezes on 12 GB |
 | 5 | Split and complete: SAM3, Klein 9B + LoRA in Faithful mode, variations and choice, optional Qwen views | Dress, hat, chain and wheel score 8 or more, as in the tests |
-| 6 | Canvas, history and release: canvas with branches, estimates, Run all, Redo per card, history, pt-BR translation | Someone who never used it installs and generates a textured model without help |
+| 6 | Run the canvas: each part wired into its own flow, Play, Next Step and Pause on the header, cards with less text, only what the project needs kept beside the `.blend` | One image becomes textured parts with a single Play, and a pause in the middle carries on cleanly |
 
 ## Risks and open items
 

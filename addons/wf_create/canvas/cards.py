@@ -18,7 +18,6 @@ from bpy.props import (
 from .. import state
 from ..core.part_prompts import Kind, Subject
 from ..core.parts_graph import MAX_VARIATIONS
-from ..core.refine import REFINER_KEY, Refiner
 from ..core.sides import VIEW_ORDER, View
 from ..core.text import wrap_lines
 from ..core.texture_graph import TEXTURE_SIZES, MapKind
@@ -71,6 +70,7 @@ def thumbnail(path: str) -> int:
     # 0 when the file is missing; a loaded preview skips the file check on later redraws.
     if _previews is None or not path:
         return 0
+    path = bpy.path.abspath(path)
     if path not in _previews:
         if not Path(path).is_file():
             return 0
@@ -182,8 +182,6 @@ class RunningCard(CanvasCard):
                 tree_name=self.id_data.name,
                 node_name=self.name,
             )
-        if blocked is not None:
-            _message(layout, blocked, "INFO", self.width)
         if self.error:
             _message(layout, self.error, "ERROR", self.width)
 
@@ -200,6 +198,7 @@ class WF_CreateNodeImage(CanvasCard, bpy.types.Node):
         description="Image file to turn into a 3D model",
         default="",
         subtype="FILE_PATH",
+        options={"PATH_SUPPORTS_BLEND_RELATIVE"},
     )
     remove_background: BoolProperty(
         name="Remove background",
@@ -213,13 +212,8 @@ class WF_CreateNodeImage(CanvasCard, bpy.types.Node):
     def draw_buttons(self, context: bpy.types.Context, layout: bpy.types.UILayout) -> None:
         names = {"tree_name": self.id_data.name, "node_name": self.name}
         path = _preview_path(self)
-        box = layout.box()
-        if thumbnail(path):
-            _image(box, path, self.width / _PREVIEW_UNIT)
-        else:
-            box.label(text="Open or paste (Ctrl+V) an image", icon="IMAGE_DATA")
+        _picture(layout.box(), path, self.width / _PREVIEW_UNIT)
         row = layout.row(align=True)
-        row.label(text=Path(path).name if path else "No image", icon="FILE_IMAGE")
         _operator(row, LOAD_IMAGE_ID, "", "FILEBROWSER", **names)
         _operator(row, PASTE_IMAGE_ID, "", "PASTEDOWN", **names)
         layout.prop(self, "remove_background")
@@ -248,7 +242,9 @@ class WF_CREATE_PG_part(bpy.types.PropertyGroup):
 
 
 class WF_CREATE_PG_part_image(bpy.types.PropertyGroup):
-    path: StringProperty(name="Image", default="", subtype="FILE_PATH")
+    path: StringProperty(
+        name="Image", default="", subtype="FILE_PATH", options={"PATH_SUPPORTS_BLEND_RELATIVE"}
+    )
 
 
 class WF_CreateNodeParts(RunningCard, bpy.types.Node):
@@ -306,8 +302,6 @@ class WF_CreateNodeParts(RunningCard, bpy.types.Node):
         busy = state.job_running()
         names = {"tree_name": self.id_data.name, "node_name": self.name}
         source = upstream_image(self)
-        if source is None:
-            layout.label(text="Connect an Image card", icon="INFO")
         row = layout.row()
         row.enabled = source is not None and not busy
         _operator(
@@ -317,6 +311,10 @@ class WF_CreateNodeParts(RunningCard, bpy.types.Node):
             "LIGHT",
             **names,
         )
+        if self.subject_kind:
+            # What the AI read the image as; a wrong word ("demon" for a masked boy) leads every
+            # prompt astray, so the user can correct it.
+            layout.prop(self, "subject", text="Is")
         column = layout.column(align=True)
         for index, item in enumerate(self.items):
             self._draw_row(column, index, item, busy or source is None, names)
@@ -379,14 +377,14 @@ class WF_CreateNodePart(RunningCard, bpy.types.Node):
         return self.part or "Part"
 
     def chosen_path(self) -> str:
+        # Kept images are stored relative to the .blend.
         if 0 <= self.chosen < len(self.images):
-            return self.images[self.chosen].path
+            return bpy.path.abspath(self.images[self.chosen].path)
         return ""
 
     def draw_buttons(self, context: bpy.types.Context, layout: bpy.types.UILayout) -> None:
         names = {"tree_name": self.id_data.name, "node_name": self.name}
         if not len(self.images):
-            layout.label(text="Generate it on the Parts card", icon="INFO")
             self.draw_run(layout, REDO_PART_ID, part_blocked(self), "Generate")
             return
         _image(layout.box(), self.chosen_path(), self.width / _PREVIEW_UNIT)
@@ -454,8 +452,6 @@ class WF_CreateNodeViews(RunningCard, bpy.types.Node):
         for view in VIEW_ORDER:
             item = self.views.add()
             item.side = view.value
-            # The back is the side the AI draws most reliably (real PC tests).
-            item.use = view is View.BACK
 
     def copy(self, node: bpy.types.Node) -> None:
         self.run_token = ""
@@ -472,17 +468,19 @@ class WF_CreateNodeViews(RunningCard, bpy.types.Node):
         return f"{self.reference}|{_source_path(view_source(self))}"
 
     def ready_views(self) -> list[tuple[View, str]]:
-        # The ticked, up to date views that have an image, besides the user's image.
+        # The ticked, up to date views that have an image, besides the user's image. Views wait in
+        # the temporary folder, so an old one may be gone.
         stamp = self.stamp()
         slots = ((view, self.slot(view)) for view in self.wanted())
-        return [(view, slot.path) for view, slot in slots if slot.path and slot.made_from == stamp]
+        return [
+            (view, slot.path)
+            for view, slot in slots
+            if slot.path and slot.made_from == stamp and Path(slot.path).is_file()
+        ]
 
     def draw_buttons(self, context: bpy.types.Context, layout: bpy.types.UILayout) -> None:
         names = {"tree_name": self.id_data.name, "node_name": self.name}
         source = view_source(self)
-        if source is None:
-            layout.label(text="Connect an Image card", icon="INFO")
-        layout.label(text="Your image shows the:")
         layout.row().prop(self, "reference", expand=True)
         grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
         scale = self.width / (_STRIP_UNIT * 2)
@@ -506,7 +504,7 @@ class WF_CreateNodeViews(RunningCard, bpy.types.Node):
     ) -> None:
         # Every cell has a header, a picture area and a button row, so the four line up.
         if view.value == self.reference:
-            layout.label(text=f"{view.label} (your image)", icon="IMAGE_DATA")
+            layout.label(text=view.label, icon="IMAGE_DATA")
             _picture(layout, _source_path(source), scale)
             layout.label(text="")
             return
@@ -554,9 +552,10 @@ def _message(layout: bpy.types.UILayout, text: str, icon: str, width: float) -> 
         column.label(text=line, icon=icon if index == 0 else "BLANK1")
 
 
-def _draw_mesh(layout: bpy.types.UILayout, obj: bpy.types.Object, card: bpy.types.Node) -> None:
-    row = layout.row(align=True)
-    row.label(text=f"{obj.name}  ·  {len(obj.data.polygons):,} faces", icon="MESH_DATA")
+def _draw_select(layout: bpy.types.UILayout, card: bpy.types.Node) -> None:
+    # Selects and frames the card's mesh in the 3D view.
+    row = layout.row()
+    row.alignment = "RIGHT"
     _operator(
         row,
         SELECT_MESH_ID,
@@ -573,6 +572,15 @@ def _image(layout: bpy.types.UILayout, path: str, scale: float) -> None:
         layout.template_icon(icon_value=icon, scale=scale)
     else:
         layout.label(text="Missing file", icon="ERROR")
+
+
+class WF_CREATE_PG_shaped(bpy.types.PropertyGroup):
+    # A mesh shaped and waiting for its refine, while Play shapes every 3D card first.
+    glb: StringProperty(name="Mesh", default="", subtype="FILE_PATH")
+    crop: StringProperty(name="Crop", default="", subtype="FILE_PATH")
+    refiner: StringProperty(name="Refiner", default="")
+    source: StringProperty(name="Refine From", default="", subtype="FILE_PATH")
+    fallback: StringProperty(name="Fallback", default="", subtype="FILE_PATH")
 
 
 class WF_CreateNodeMesh(RunningCard, bpy.types.Node):
@@ -606,6 +614,7 @@ class WF_CreateNodeMesh(RunningCard, bpy.types.Node):
         unit="LENGTH",
     )
 
+    shaped: PointerProperty(type=WF_CREATE_PG_shaped)
     last_mesh: PointerProperty(
         name="Last Mesh",
         description="The newest mesh this card made, which the Texture card paints",
@@ -616,20 +625,13 @@ class WF_CreateNodeMesh(RunningCard, bpy.types.Node):
         self.add_sockets()
 
     def draw_buttons(self, context: bpy.types.Context, layout: bpy.types.UILayout) -> None:
-        views = upstream(self, WF_CreateNodeViews)
-        ready = len(views.ready_views()) if views is not None else 0
-        if ready:
-            layout.label(text=f"From your image and {ready} more view(s)", icon="CAMERA_DATA")
         layout.prop(self, "refine")
         if not self.refine:
             layout.prop(self, "final_faces")
         layout.prop(self, "target_height")
         obj = self.last_mesh
         if obj is not None and obj.users_scene:
-            _draw_mesh(layout, obj, self)
-            refiner = obj.get(REFINER_KEY)
-            if refiner in Refiner:
-                layout.label(text=f"Refined with {Refiner(refiner).label}", icon="MODIFIER")
+            _draw_select(layout, self)
         self.draw_run(layout, GENERATE_ID)
 
 
@@ -672,7 +674,7 @@ class WF_CreateNodeTexture(RunningCard, bpy.types.Node):
     def draw_buttons(self, context: bpy.types.Context, layout: bpy.types.UILayout) -> None:
         target = card_mesh(self)
         if target is not None:
-            _draw_mesh(layout, target, self)
+            _draw_select(layout, self)
         layout.prop(self, "size", expand=True)
         row = layout.row(align=True)
         row.prop(self, "map_color", toggle=True)
@@ -772,6 +774,7 @@ classes = (
     WF_CREATE_PG_part,
     WF_CREATE_PG_part_image,
     WF_CREATE_PG_view,
+    WF_CREATE_PG_shaped,
     WF_CreateNodeImage,
     WF_CreateNodeParts,
     WF_CreateNodePart,

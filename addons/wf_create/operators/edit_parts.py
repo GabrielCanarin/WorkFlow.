@@ -100,7 +100,7 @@ class WF_CREATE_OT_open_part_image(_CardEdit, bpy.types.Operator):
             self.report({"ERROR"}, f"The Part card has no variation {self.index + 1}.")
             return {"CANCELLED"}
         try:
-            open_file(card.images[self.index].path)
+            open_file(bpy.path.abspath(card.images[self.index].path))
         except RuntimeError as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
