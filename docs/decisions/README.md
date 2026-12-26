@@ -21,3 +21,4 @@ Every decision that changes the structure, a tool or the marks on generated mesh
 | `0015-retopology-card-and-one-texture.md` | A Retopology card, and one texture for both meshes | Accepted |
 | `0016-clean-dense-then-fewer-quads.md` | Clean the mesh, start with many quads and take out the ones the shape does not need | Accepted |
 | `0017-nearly-symmetric-meshes.md` | A mesh with two nearly alike sides is made from one of them, and only what differs gets quads of its own | Accepted |
+| `0018-strong-corners-hold-the-rows.md` | Strong corners get close rows on both sides | Accepted |

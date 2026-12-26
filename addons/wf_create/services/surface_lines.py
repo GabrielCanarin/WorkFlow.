@@ -20,21 +20,13 @@ from .surface_topology import (
 )
 
 _CURVATURE_BLUR = 4
-# A line starts where the surface turns this much (radians) per quad, and has a clear stretch. A
-# right-angled corner comes out near 0.4, because the blur spreads it over the quads beside it.
-_WEAK_BEND, _CLEAR_BEND = 0.2, 0.3
 _CLEAR_SHARE = 0.4
 _TIE_BREAKER = 1e-6 * numpy.array((0.61, 0.53, 0.59))
-_MIN_PIECE = 5.0
 _PIECE_BLUR = 6
 _LINE_BLUR = 12
-# Two ends this close are one line that the detail interrupted; a ring may miss a longer stretch.
-_GAP = 8.0
-_RING_GAP_SHARE, _MAX_RING_GAP = 0.12, 25.0
-_MIN_FACING, _MIN_FACING_NEAR = 0.35, -0.3
+_RING_GAP_SHARE = 0.12
 _BRIDGE_VISITS = 4_000
 _BRIDGE_BEND = 0.15
-_LONGEST_BRIDGE = 1.6
 # Lines closer than this would leave no room for a whole quad between them.
 _APART = 2.5
 # A line pointing at the seam by more than this (the cosine) crosses it instead of running beside.
@@ -43,6 +35,27 @@ _MIN_RING, _MIN_OPEN = 6.0, 10.0
 _RING_BEND, _OPEN_BEND = 0.3, 0.33
 # A ring that keeps at least this share of its way clear of other lines stays closed.
 _WHOLE_RING = 0.97
+
+
+@dataclass(frozen=True)
+class Reading:
+    # What counts as a line. It starts where the surface turns `weak_bend` (radians) per quad and
+    # has a stretch of `clear_bend`. A right-angled corner comes out near 0.4, because the blur
+    # spreads it over the quads beside it.
+    weak_bend: float = 0.2
+    clear_bend: float = 0.3
+    shortest_piece: float = 5.0
+    # Two ends this close are one line that the detail interrupted; a ring may miss a longer
+    # stretch. They have to face each other, as a cosine, and less so when they almost touch.
+    gap: float = 8.0
+    ring_gap: float = 25.0
+    facing: float = 0.35
+    facing_near: float = -0.3
+    # How much longer than the gap the way over it may be.
+    detour: float = 1.6
+
+
+_READING = Reading()
 
 
 @dataclass(frozen=True)
@@ -104,16 +117,32 @@ def crease_lines(
     # beside the seam of a mirror, whose vertices are given: it is a line of its own.
     points = surface.points
     beside = point_tree(points[seam]) if seam is not None and len(seam) else None
-    grid = _Grid(points, neighbour_lists(len(points), surface.edges.pairs), point_tree(points))
+    vertices = point_tree(points)
+    found = bent_lines(surface, curvature, quad, vertices)
+    strongest = numpy.maximum(curvature.bends[:, 2], -curvature.bends[:, 0]) * quad
+    parts = [part for line, _ in found for part in _off_the_seam(line, beside, quad)]
+    return _spaced_out(parts, vertices, strongest, quad)
+
+
+def bent_lines(
+    surface: Surface,
+    curvature: Curvature,
+    quad: float,
+    vertices: KDTree,
+    reading: Reading = _READING,
+) -> list[tuple[Line, float]]:
+    # Every one, however close to the others, and how much the surface bends along it.
+    points = surface.points
+    grid = _Grid(points, neighbour_lists(len(points), surface.edges.pairs), vertices)
     found = []
     for side in (1, -1):
         bend = side * curvature.bends[:, 2 if side > 0 else 0] * quad
         direction = curvature.directions[:, :, 2 if side > 0 else 0]
-        pieces = _crests(surface, bend, direction, quad)
-        found += _joined(grid, pieces, bend, quad)
-    strongest = numpy.maximum(curvature.bends[:, 2], -curvature.bends[:, 0]) * quad
-    found = [part for line in found for part in _off_the_seam(line, beside, quad)]
-    return _spaced_out(found, grid.nearest, strongest, quad)
+        pieces = _crests(surface, bend, direction, quad, reading)
+        for line in _joined(grid, pieces, bend, quad, reading):
+            along = [vertices.find(place)[1] for place in line.points.tolist()]
+            found.append((line, float(numpy.median(bend[along]))))
+    return found
 
 
 def _off_the_seam(line: Line, seam: KDTree | None, quad: float) -> list[Line]:
@@ -131,7 +160,11 @@ def _off_the_seam(line: Line, seam: KDTree | None, quad: float) -> list[Line]:
 
 
 def _crests(
-    surface: Surface, bend: numpy.ndarray, direction: numpy.ndarray, quad: float
+    surface: Surface,
+    bend: numpy.ndarray,
+    direction: numpy.ndarray,
+    quad: float,
+    reading: Reading,
 ) -> list[Line]:
     # A crest crosses an edge where the bend stops growing along its own direction.
     points, triangles = surface.points, surface.triangles
@@ -157,7 +190,7 @@ def _crests(
     share = numpy.abs(here) / (numpy.abs(here) + numpy.abs(there) + 1e-30)
     strength = (1 - share) * bend[first] + share * bend[second]
     crossed = (here * there < 0) & peak & (numpy.minimum(bend[first], bend[second]) > 0)
-    crossed &= strength > _WEAK_BEND
+    crossed &= strength > reading.weak_bend
     places = points[first] * (1 - share)[:, None] + points[second] * share[:, None]
 
     edge_of = edge_of.reshape(-1, 3)
@@ -167,9 +200,9 @@ def _crests(
     lengths = numpy.linalg.norm(places[links[:, 0]] - places[links[:, 1]], axis=1)
     piece = connected_labels(len(pairs), links[:, 0], links[:, 1])[links[:, 0]]
     total = numpy.bincount(piece, lengths, len(pairs))[piece]
-    clear = lengths * (strength[links].mean(axis=1) > _CLEAR_BEND)
+    clear = lengths * (strength[links].mean(axis=1) > reading.clear_bend)
     clear = numpy.bincount(piece, clear, len(pairs))[piece]
-    kept = links[(total >= _MIN_PIECE * quad) & (clear >= _CLEAR_SHARE * total)]
+    kept = links[(total >= reading.shortest_piece * quad) & (clear >= _CLEAR_SHARE * total)]
     return [smoothed(line, _PIECE_BLUR) for line in _walked(places, kept)]
 
 
@@ -199,28 +232,34 @@ def _walked(places: numpy.ndarray, links: numpy.ndarray) -> list[Line]:
     return lines
 
 
-def _joined(grid: _Grid, pieces: list[Line], bend: numpy.ndarray, quad: float) -> list[Line]:
+def _joined(
+    grid: _Grid, pieces: list[Line], bend: numpy.ndarray, quad: float, reading: Reading
+) -> list[Line]:
     # The bridge over a gap follows the strongest bend left there.
     costs = (1 + 3 * numpy.exp(-numpy.maximum(bend, 0) / _BRIDGE_BEND)).tolist()
     roads = Roads(grid.points.tolist(), grid.neighbours)
+    # The ends that were not joined are looked at again each time others are.
+    known: dict[tuple[int, int], list[int] | None] = {}
     rings = [line for line in pieces if line.closed]
     open_lines = [line for line in pieces if not line.closed]
     while open_lines:
         used: set[int] = set()
         created = []
-        for (one, one_end), (other, other_end) in _facing_ends(open_lines, quad):
+        for (one, one_end), (other, other_end) in _facing_ends(open_lines, quad, reading):
             if one in used or other in used:
                 continue
             first, second = open_lines[one].points, open_lines[other].points
             first = first if one_end else first[::-1]
             second = second[::-1] if other_end else second
             start, goal = (grid.nearest.find(place)[1] for place in (first[-1], second[0]))
-            path = cheapest_path(roads, start, goal, costs, _BRIDGE_VISITS)
+            if (start, goal) not in known:
+                known[start, goal] = cheapest_path(roads, start, goal, costs, _BRIDGE_VISITS)
+            path = known[start, goal]
             if path is None:
                 continue
             bridge = Line(grid.points[path])
             straight = max(float(numpy.linalg.norm(first[-1] - second[0])), quad)
-            if bridge.length > _LONGEST_BRIDGE * straight:
+            if bridge.length > reading.detour * straight:
                 continue
             used |= {one, other}
             if one == other:
@@ -235,7 +274,9 @@ def _joined(grid: _Grid, pieces: list[Line], bend: numpy.ndarray, quad: float) -
     return rings + open_lines
 
 
-def _facing_ends(lines: list[Line], quad: float) -> list[tuple[tuple[int, int], tuple[int, int]]]:
+def _facing_ends(
+    lines: list[Line], quad: float, reading: Reading
+) -> list[tuple[tuple[int, int], tuple[int, int]]]:
     # Pairs of ends that point at each other, the best match first: (line, 0 start or 1 end).
     names, places, outward = [], [], []
     for index, line in enumerate(lines):
@@ -249,20 +290,20 @@ def _facing_ends(lines: list[Line], quad: float) -> list[tuple[tuple[int, int], 
     tree = point_tree(numpy.array(places))
     matches = []
     for one, place in enumerate(places):
-        for _, other, distance in tree.find_range(place, _MAX_RING_GAP * quad):
+        for _, other, distance in tree.find_range(place, reading.ring_gap * quad):
             if other <= one:
                 continue
-            limit = _GAP * quad
+            limit = reading.gap * quad
             if names[one][0] == names[other][0]:
                 length = lines[names[one][0]].length
-                if length < _GAP * quad:
+                if length < reading.gap * quad:
                     continue
-                limit = max(limit, min(_RING_GAP_SHARE * length, _MAX_RING_GAP * quad))
+                limit = max(limit, min(_RING_GAP_SHARE * length, reading.ring_gap * quad))
             if distance > limit:
                 continue
             between = (places[other] - place) / max(distance, 1e-20)
             facing = away[one] @ between, -(away[other] @ between)
-            needed = _MIN_FACING if distance > quad else _MIN_FACING_NEAR
+            needed = reading.facing if distance > quad else reading.facing_near
             if min(facing) >= needed or distance < 1e-9 * quad:
                 matches.append((distance * (5 - 2 * sum(facing)), one, other))
     return [(names[one], names[other]) for _, one, other in sorted(matches)]

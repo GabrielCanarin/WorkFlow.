@@ -23,7 +23,8 @@ class Edges:
 
 def surface_edges(faces: numpy.ndarray) -> Edges:
     pairs = numpy.sort(half_edges(faces), axis=1)
-    order = numpy.lexsort((pairs[:, 1], pairs[:, 0]))
+    names = pairs[:, 0] * (pairs.max(initial=0) + 1) + pairs[:, 1]
+    order = numpy.argsort(names, kind="stable")
     pairs = pairs[order]
     same = (pairs[1:] == pairs[:-1]).all(axis=1)
     # Among three or more faces on one edge there are no two sides: it is left out.

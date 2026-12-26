@@ -7,8 +7,8 @@ from dataclasses import dataclass, replace
 
 import numpy
 
-from ..core.mirror import FLAW_WORTH
 from ..core.quads import TriangleMesh
+from .corner_run import CORNERS, FOLLOWED, PLAIN, CornerRun
 from .programs import GeometryWorker, ProgramError
 from .retopology_part import PartRun, save_mesh
 
@@ -58,9 +58,8 @@ def _silent(_message: str) -> None:
     pass
 
 
-def found_twin(run: PartRun, dense: int, final: int) -> Twin | None:
-    # A map of the detail that is there already has to be alike on both sides too.
-    heat = [name for name in ("heat.npz",) if run.path(name).is_file()]
+def found_twin(run: PartRun, dense: int, final: int, *heat: str) -> Twin | None:
+    # A map of the detail the user made has to be alike on both sides too.
     run.step("compare", dense, str(final), "clean.npz", "twin.npz", *heat)
     with numpy.load(run.path("twin.npz")) as found:
         if not found["alike"]:
@@ -81,27 +80,41 @@ class TwinRun:
         self._second = replace(run, worker=other, cancelled=self._unwanted)
 
     def made(
-        self, twin: Twin, rebuilt: TriangleMesh | None, read_heat: Callable[[], None]
+        self, twin: Twin, rebuilt: TriangleMesh | None, heat: Future[None] | None
     ) -> tuple[Twin, TriangleMesh]:
-        # The quads end up in the file of the whole mesh.
-        with ThreadPoolExecutor(2) as beside:
-            heat = beside.submit(read_heat)
+        # One side and its reflection, in a folder of their own.
+        if twin.side is not None:
+            self._reflected(twin.side, self._run, rebuilt, heat)
+            return twin, rebuilt
+        with ThreadPoolExecutor(1) as beside:
             try:
-                if twin.side is None:
-                    twin, rebuilt = self._calmer_side(twin, heat, beside)
-                else:
-                    self._reflected(twin.side, self._run, rebuilt, heat)
+                return self._calmer_side(twin, heat, beside)
             except BaseException:
                 self._failed.set()
                 raise
-        self._sewn(self._run.inside(_FOLDERS[twin.side]), twin.side)
-        return twin, rebuilt
+
+    def held(self, name: int, corners: CornerRun) -> str:
+        # Both sides, in a file of the whole mesh.
+        side = self._run.inside(_FOLDERS[name])
+        following = corners.follow(side, self._asked.side, name)
+
+        def lay(share: float) -> None:
+            if share < 1:
+                self._fit(side, share)
+            self._sewn(side, name, "clean.npz", PLAIN)
+
+        def follow() -> None:
+            following.result()
+            if side.path(FOLLOWED).is_file():
+                self._sewn(side, name, CORNERS, FOLLOWED)
+
+        return corners.held(lay, follow)
 
     def _unwanted(self) -> bool:
         return self._failed.is_set() or self._run.cancelled()
 
     def _calmer_side(
-        self, twin: Twin, heat: Future, beside: ThreadPoolExecutor
+        self, twin: Twin, heat: Future[None] | None, beside: ThreadPoolExecutor
     ) -> tuple[Twin, TriangleMesh]:
         # The one with the fewest flaws once it is made, or the only one the engine can make.
         waiting = beside.submit(self._tried, -1, self._second, heat)
@@ -113,7 +126,7 @@ class TwinRun:
         return replace(twin, side=side), rebuilt
 
     def _tried(
-        self, side: int, whole: PartRun, heat: Future
+        self, side: int, whole: PartRun, heat: Future[None] | None
     ) -> tuple[float, int, TriangleMesh] | None:
         try:
             flaws, rebuilt = self._reflected(side, whole, None, heat)
@@ -122,7 +135,11 @@ class TwinRun:
         return flaws, side, rebuilt
 
     def _reflected(
-        self, side: int, whole: PartRun, rebuilt: TriangleMesh | None, heat: Future
+        self,
+        side: int,
+        whole: PartRun,
+        rebuilt: TriangleMesh | None,
+        heat: Future[None] | None,
     ) -> tuple[float, TriangleMesh]:
         # The quads of that side and their reflection: how many flaws they have, and the surface
         # they were laid out on.
@@ -134,7 +151,8 @@ class TwinRun:
         run.step("even", 0, str(side), *given, run.file("surface.npz"), run.file("clean.npz"))
         rebuilt = rebuilt or run.rebuilt(self._asked.dense, self._asked.side)
         save_mesh(run.path("rebuilt.npz"), rebuilt)
-        heat.result()
+        if heat is not None:
+            heat.result()
         enter("Designing the flow")
         self._design(whole, run)
         layout = run.layout()
@@ -143,9 +161,9 @@ class TwinRun:
         enter("Placing the quads")
         run.place(traced, self._asked.side)
         enter("Laying the quads on the surface")
-        files = ("surface.npz", "clean.npz", "flow.npz", "quads.npz", "fitted.npz")
-        run.step("fit", self._asked.side, *map(run.file, files))
-        run.step("count_flaws", 0, *map(run.file, ("clean.npz", "fitted.npz", "flaws.npy")))
+        self._fit(run)
+        files = (*map(whole.file, ("clean.npz", "twin.npz")), *map(run.file, (PLAIN, "flaws.npy")))
+        run.step("count_flaws", 0, str(side), *files)
         return float(numpy.load(run.path("flaws.npy"))), rebuilt
 
     def _design(self, whole: PartRun, run: PartRun) -> None:
@@ -159,21 +177,26 @@ class TwinRun:
             final = round(self._asked.final * float(clean["share"]))
         run.step("design", self._asked.side, str(final), *files)
 
-    def _sewn(self, side: PartRun, name: int) -> None:
+    def _fit(self, side: PartRun, share: float = 1.0) -> None:
+        files = ("surface.npz", "clean.npz", "flow.npz", "quads.npz", PLAIN)
+        side.step("fit", self._asked.side, *map(side.file, files), str(share))
+
+    def _sewn(self, side: PartRun, name: int, shape: str, quads: str) -> None:
+        # From those quads of the side, laid on that shape of it, to the same file of the whole.
         files = [*map(self._run.file, ("clean.npz", "twin.npz"))]
-        files += [*map(side.file, ("clean.npz", "fitted.npz")), self._run.file("divided.npz")]
+        files += [*map(side.file, (shape, quads)), self._run.file("divided.npz")]
         self._run.step("divide", 0, str(name), *files)
         with numpy.load(self._run.path("divided.npz")) as divided:
             parts = range(int(divided["parts"]))
             room = [float(divided[f"room{part}"]) for part in parts]
             lost = [float(divided[f"lost{part}"]) for part in parts]
             loose = [not len(divided[f"ends{part}"]) for part in parts]
-        names = ("surface.npz", "clean.npz", "twin.npz", "divided.npz", "fitted.npz")
+        names = ("surface.npz", "clean.npz", "twin.npz", "divided.npz", quads)
         fillings = []
         for part in parts:
             # Without a piece of its own a whole object of the mesh would be gone.
             best = self._best(part, room[part]) if loose[part] or lost[part] > _ANYWHERE else None
-            if best and (loose[part] or FLAW_WORTH * best.flaws < lost[part]):
+            if best and (loose[part] or best.flaws < lost[part]):
                 fillings.append(best.file)
         self._run.step("sew", 0, *map(self._run.file, names), *fillings)
 

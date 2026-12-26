@@ -19,6 +19,7 @@ from quad_doubles import (
     steps,
     torus,
 )
+from surface_shapes import cube
 from test_engine import pid_gone
 
 from wf_create.core import quads as quad_numbers
@@ -114,6 +115,23 @@ def test_retopologize_makes_loops_inside_a_circle_drawn_on_a_wall(tmp_path):
     assert len(ring) >= 12
     assert (numpy.bincount(ring.ravel())[on_line[: ring.max() + 1]] == 2).all()
     assert (uses == 2).all()
+
+
+@needs_engine
+def test_retopologize_brings_rows_closer_beside_the_edges_of_a_box(tmp_path):
+    box = cube(40)
+    job = replace(task(tmp_path, target=FINE), points=box.points, triangles=box.triangles)
+
+    result = retopologize(job, silent, never)
+
+    _, uses = numpy.unique(edges(result.faces), axis=0, return_counts=True)
+    from_edge = 1 - numpy.sort(numpy.abs(result.points), axis=1)[:, 1]
+    side = math.sqrt(24 / FINE)
+    beside = (from_edge > 0.1 * side) & (from_edge < 0.6 * side)
+    assert (uses == 2).all()
+    assert len(result.faces) == pytest.approx(FINE, rel=0.06)
+    # As many as there are vertices along the edges, at least.
+    assert beside.sum() > 24 / side
 
 
 def _slant(result: Quads, line: numpy.ndarray) -> float:

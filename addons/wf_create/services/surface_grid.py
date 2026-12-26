@@ -87,3 +87,12 @@ def following(side: numpy.ndarray) -> numpy.ndarray:
 
 def preceding(side: numpy.ndarray) -> numpy.ndarray:
     return side - side % 4 + (side + 3) % 4
+
+
+def lengths_of(points: numpy.ndarray, grid: Grid) -> numpy.ndarray:
+    ends = points[grid.pairs]
+    return numpy.linalg.norm(ends[:, 0] - ends[:, 1], axis=1)
+
+
+def side_of_quads(points: numpy.ndarray, grid: Grid) -> float:
+    return float(numpy.median(lengths_of(points, grid)))

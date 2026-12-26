@@ -66,11 +66,24 @@ def test_count_flaws_counts_the_part_of_the_shape_that_is_lost(tmp_path):
     laid = half_sheet(tmp_path)
     numpy.savez(tmp_path / "fitted.npz", **laid)
 
-    files = [str(tmp_path / name) for name in ("clean.npz", "fitted.npz", "flaws.npy")]
-    count_flaws(0, *files)
+    # Thirty sides are open, and the forty-five quads too far from the others are missing.
+    assert counted(tmp_path, apart=False) == pytest.approx(30 + 15 * 45, abs=30)
 
-    # Thirty sides are open, and a flaw stands for three of the fifty quads that are missing.
-    assert float(numpy.load(tmp_path / "flaws.npy")) == pytest.approx(30 + 50 / 3, abs=3)
+
+def test_count_flaws_leaves_out_what_only_one_side_has(tmp_path):
+    laid = half_sheet(tmp_path)
+    numpy.savez(tmp_path / "fitted.npz", **laid)
+
+    assert counted(tmp_path, apart=True) == pytest.approx(30)
+
+
+def counted(folder, *, apart: bool) -> float:
+    # The plane is beside the sheet, so that all of it is on the side that was made.
+    twin = {"turn": 0.0, "place": -1.0, "apart": numpy.full(21 * 21, apart)}
+    numpy.savez(folder / "twin.npz", **twin)
+    names = ("clean.npz", "twin.npz", "fitted.npz", "flaws.npy")
+    count_flaws(0, "1", *(str(folder / name) for name in names))
+    return float(numpy.load(folder / "flaws.npy"))
 
 
 def test_sew_refuses_quads_that_lose_too_much_of_the_shape(tmp_path):

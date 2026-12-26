@@ -1,8 +1,10 @@
 import threading
+from concurrent.futures import Future
 
 import numpy
 import pytest
 
+from wf_create.runtime.corner_run import FOLLOWED, PLAIN
 from wf_create.runtime.programs import ProgramError
 from wf_create.runtime.retopology_part import PartRun
 from wf_create.runtime.twin_run import Asked, Twin, TwinRun
@@ -29,6 +31,20 @@ class Recorder:
             raise ProgramError("Nothing fits.")
 
 
+class Corners:
+    # Lays the plain quads once, and the ones that follow the corners after them.
+    def follow(self, side, _quads, _name) -> Future:
+        numpy.savez(side.path(FOLLOWED))
+        done = Future()
+        done.set_result(None)
+        return done
+
+    def held(self, lay, follow) -> str:
+        lay(1.0)
+        follow()
+        return FOLLOWED
+
+
 def made(tmp_path, monkeypatch, room: float) -> tuple[Twin, Recorder]:
     monkeypatch.setattr(PartRun, "rebuilt", lambda *_: _Nothing())
     for name in ("layout", "traced", "place"):
@@ -37,9 +53,9 @@ def made(tmp_path, monkeypatch, room: float) -> tuple[Twin, Recorder]:
     run = PartRun(recorder, None, tmp_path, lambda: False)
     asked = Asked(dense=100, side=50, final=0, sizes=())
 
-    twin, _ = TwinRun(run, recorder, asked, lambda _: None).made(
-        Twin(0.0, 0.0, numpy.zeros(1, dtype=bool)), None, lambda: None
-    )
+    sides = TwinRun(run, recorder, asked, lambda _: None)
+    twin, _ = sides.made(Twin(0.0, 0.0, numpy.zeros(1, dtype=bool)), None, None)
+    sides.held(twin.side, Corners())
     return twin, recorder
 
 
@@ -51,7 +67,7 @@ def test_made_keeps_the_side_with_the_fewest_flaws(tmp_path, monkeypatch):
     twin, recorder = made(tmp_path, monkeypatch, room=100)
 
     assert twin.side == -1
-    assert [step[2] for step in recorder.steps if step[0] == "divide"] == ["-1"]
+    assert [step[2] for step in recorder.steps if step[0] == "divide"] == ["-1", "-1"]
 
 
 @pytest.mark.parametrize(("room", "tries"), [(100, 6), (5, 1)])
@@ -59,11 +75,13 @@ def test_made_lays_a_part_out_once_for_each_number_of_quads(tmp_path, monkeypatc
     _, recorder = made(tmp_path, monkeypatch, room)
 
     outputs = [step[-1] for step in recorder.steps if step[0] == "open_part"]
-    assert len(outputs) == len(set(outputs)) == tries
+    # The plain quads and the ones that follow the corners.
+    assert len(outputs) == 2 * tries
+    assert len(set(outputs)) == tries
 
 
 def test_made_leaves_the_reflected_quads_where_nothing_fits(tmp_path, monkeypatch):
     _, recorder = made(tmp_path, monkeypatch, room=100)
 
-    assert recorder.steps[-1][0] == "sew"
-    assert recorder.steps[-1][-1] == "fitted.npz"
+    sewn = [step[-1] for step in recorder.steps if step[0] == "sew"]
+    assert sewn == [PLAIN, FOLLOWED]

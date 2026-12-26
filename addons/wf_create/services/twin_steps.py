@@ -7,10 +7,11 @@ import bpy
 import numpy
 from mathutils.bvhtree import BVHTree
 
-from ..core.mirror import FLAW_WORTH, Plane, mirrors_itself, nearly_alike
+from ..core.mirror import Plane, mirrors_itself, nearly_alike
 from ..core.quads import quad_size
-from .polylines import point_tree, reflected
-from .step_files import Saved, loaded, paint_on
+from .polylines import Line, point_tree, reflected
+from .step_files import Saved, lines_of, loaded, paint_on, saved_lines
+from .surface_drawn import stretches
 from .surface_even import evened
 from .surface_fit import fit_quads, split_like, without_crumbs
 from .surface_flow import carried_back, design_flow
@@ -19,7 +20,7 @@ from .surface_mirror import Seam
 from .surface_needs import quads_needed
 from .surface_patch import Given, openings, patches, put_back, taken_out
 from .surface_prep import reduced
-from .surface_sew import border_places, flaws, relaxed, settled, sewn
+from .surface_sew import border_places, flaws, relaxed, sewn, thinned_out
 from .surface_smooth import smoothed_quads
 from .surface_topology import (
     Surface,
@@ -43,6 +44,9 @@ _ROUNDS = ((3.0, 4.5), (2.0, 3.2), (1.5, 2.2), (1.2, 1.6), (1.0, 1.2))
 _ON_PLANE = 1e-6
 # In quads: a place of the surface so far from the reflected quads is lost with them.
 _LOST = 0.5
+# A small part of the shape that is gone, like a nozzle, is worse than the irregular vertices around
+# it: so many for each quad.
+_LOST_WORTH = 15
 # How much of the whole mesh may be lost.
 _TOO_MUCH_LOST = 0.03
 
@@ -87,7 +91,8 @@ def even(  # noqa: PLR0913, PLR0917 - the side and the files
         plane,
     )
     share = _area(shape.points, shape.triangles) / _area(whole["points"], whole["triangles"])
-    numpy.savez(new_clean, planes=planes, share=share, **vars(shape))
+    corners = saved_lines("corner", _corners_of(whole, turn, found["apart"]))
+    numpy.savez(new_clean, planes=planes, share=share, **vars(shape), **corners)
     for name in ("points", "facing", "line_points"):
         if name in original:
             original[name] = turned(original[name], turn)
@@ -100,12 +105,23 @@ def turn_heat(_dense_quads: int, heat: str, twin: str, output: str) -> None:
     numpy.savez(output, **levels)
 
 
-def count_flaws(_dense_quads: int, shape: str, laid: str, output: str) -> None:
-    given, made = loaded(shape), loaded(laid)
-    points, quads = made["points"], made["quads"]
+def count_flaws(
+    _dense_quads: int, side: str, clean: str, twin: str, laid: str, output: str
+) -> None:
+    # Of the quads of that side and their reflection, once they are on both sides of the real mesh.
+    found, made = loaded(twin), loaded(laid)
+    points, quads, real = made["points"], made["quads"], _real(clean, found)
     quad = quad_size(_area(points, halves(quads)), len(quads))
-    lost = _lost(Surface.of(given["detailed"], given["triangles"]), points, quads, quad)
-    numpy.save(output, flaws(points, quads) + lost / FLAW_WORTH)
+    plane = Plane(0, float(found["place"]), int(side))
+    # What has no counterpart gets quads of its own whichever side is made.
+    shared = ~found["apart"][real.triangles].any(axis=1)
+    lost = _lost(
+        Surface.of(real.points, real.triangles[shared]),
+        _on_own_side(points, quads, plane, real, quad),
+        quads,
+        quad,
+    )
+    numpy.save(output, flaws(points, quads) + _LOST_WORTH * lost)
 
 
 def divide(  # noqa: PLR0913, PLR0917 - the side and the files
@@ -237,6 +253,21 @@ TWIN_STEPS: tuple[Callable[..., None], ...] = (
 )
 
 
+def _corners_of(whole: Saved, turn: float, apart: numpy.ndarray) -> list[Line]:
+    # On the turned mesh. A corner of what is apart would pull the rows of the surface that closes
+    # its place.
+    lines = lines_of(whole, "corner")
+    if apart.any():
+        tree = point_tree(whole["detailed"])
+        near = [[tree.find(place)[1] for place in line.points.tolist()] for line in lines]
+        lines = [
+            part
+            for line, places in zip(lines, near, strict=True)
+            for part in stretches(line, ~apart[places])
+        ]
+    return [Line(turned(line.points, turn), line.closed) for line in lines]
+
+
 def _as_hot(heat: Saved, match: TurnedMatch) -> bool:
     # Both sides ask for quads of the same size.
     points = turned(heat["points"], match.turn)
@@ -271,7 +302,7 @@ def _filled(
     if fillings:
         first = int((used < first).sum())
         points = relaxed(points, quads, first, walls, float(laid["quad"]))
-        points, quads = settled(points, quads, first, _wanted(laid, fillings), walls)
+        points, quads = thinned_out(points, quads, first, _wanted(laid, fillings), walls)
         points = fit_quads(points, quads, walls)
     return points, quads
 

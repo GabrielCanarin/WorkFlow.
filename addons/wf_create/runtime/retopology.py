@@ -1,15 +1,13 @@
 # One retopology from start to finish on the worker thread: a background Blender cleans the mesh,
 # the engine rebuilds it, Blender designs the flow the quads follow, the engine fills it with quads
-# and Blender takes out the ones the shape does not need.
+# and Blender takes out the ones the shape does not need and holds its strong corners.
 import contextlib
 import math
 import shutil
-import threading
 import time
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
-from dataclasses import dataclass
+from concurrent.futures import Future
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
@@ -17,6 +15,8 @@ import numpy
 
 from ..core.mirror import Plane, part_quads
 from ..core.quads import Layout, TriangleMesh, dense_quads
+from .beside import Beside
+from .corner_run import PLAIN, CornerRun
 from .files import Cancelled
 from .heat import Heat, Strokes, save_heat
 from .jobs import Report
@@ -139,46 +139,45 @@ def retopologize(task: Retopology, report: Report, cancelled: Cancelled) -> Quad
     progress = _Progress(report, cancelled)
     task.work.mkdir(parents=True)
     # Opened first, the Blenders are ready by the time the mesh is.
-    reads_map = bool(task.detail) and task.heat is None
-    heat = GeometryWorker(task.blender, task.work, "heat") if reads_map else nullcontext()
+    beside = GeometryWorker(task.blender, task.work, "beside")
     try:
-        with GeometryWorker(task.blender, task.work) as worker, heat as heat_worker:
-            return _Run(task, progress, worker, heat_worker).quads()
+        with GeometryWorker(task.blender, task.work) as worker, beside as second:
+            engine = QuadEngine(task.engine_files)
+            run = PartRun(worker, engine, task.work, progress.cancelled)
+            # Asked beside the step shown on the bar.
+            with Beside(replace(run, cancelled=progress.stopped), second) as others:
+                return _Run(task, progress, run, others).quads()
     finally:
         shutil.rmtree(task.work, ignore_errors=True)
 
 
 class _Run:
-    def __init__(
-        self,
-        task: Retopology,
-        progress: _Progress,
-        worker: GeometryWorker,
-        heat_worker: GeometryWorker | None,
-    ) -> None:
+    def __init__(self, task: Retopology, progress: _Progress, run: PartRun, beside: Beside) -> None:
         self._task = task
         self._progress = progress
-        # None when the map is known or not wanted.
-        self._heat_worker = heat_worker
-        # Tells the map that nobody waits for it any more.
-        self._failed = threading.Event()
-        engine = QuadEngine(task.engine_files)
-        self._whole = PartRun(worker, engine, task.work, progress.cancelled)
+        self._whole = run
+        self._beside = beside
+        self._corners = CornerRun(run, beside, task.target_quads)
         # Of the whole mesh, and of the part beside the mirrors.
         self._dense = dense_quads(task.target_quads)
         self._part = part_quads(self._dense, task.planes)
+        # None when the map of the detail is known or not wanted.
+        self._heat: Future[None] | None = None
 
     def quads(self) -> Quads:
         self._progress.enter("Cleaning the mesh")
         self._write_task()
         self._write_clean()
+        if self._task.detail and self._task.heat is None:
+            self._heat = self._beside.later("heat", 0, "clean.npz", "heat.npz")
+        self._corners.read()
         twin = self._twin()
         if twin is not None:
             with contextlib.suppress(ProgramError):
-                return self._finished(self._twin_quads(twin))
-        return self._finished(self._plain_quads())
+                return self._finished(*self._twin_quads(twin))
+        return self._finished(*self._plain_quads())
 
-    def _plain_quads(self) -> Prepared:
+    def _plain_quads(self) -> tuple[Prepared, str]:
         prepared = self._prepared()
         layout = self._designed()
         self._progress.enter("Tracing the flow")
@@ -186,9 +185,13 @@ class _Run:
         self._progress.enter("Placing the quads")
         self._whole.place(traced, self._part)
         self._progress.enter("Laying the quads on the surface")
-        files = ("surface.npz", "clean.npz", "flow.npz", "quads.npz", "fitted.npz")
-        self._whole.step("fit", self._part, *files)
-        return prepared
+        following = self._corners.follow(self._whole, self._part)
+        files = ("surface.npz", "clean.npz", "flow.npz", "quads.npz", PLAIN)
+
+        def lay(share: float) -> None:
+            self._whole.step("fit", self._part, *files, str(share))
+
+        return prepared, self._corners.held(lay, following.result)
 
     def _twin(self) -> Twin | None:
         # Asked only of a mesh without a mirror and with nothing drawn on it: what is drawn on one
@@ -197,12 +200,13 @@ class _Run:
         if task.planes or task.strokes is not None or task.drawing is not None:
             return None
         if task.prepared is None:
-            return found_twin(self._whole, self._dense, task.target_quads or 0)
+            heat = ("heat.npz",) if task.heat is not None else ()
+            return found_twin(self._whole, self._dense, task.target_quads or 0, *heat)
         if twin := task.prepared.twin:
             save_twin(self._whole, twin)
         return twin
 
-    def _twin_quads(self, twin: Twin) -> Prepared:
+    def _twin_quads(self, twin: Twin) -> tuple[Prepared, str]:
         task = self._task
         half = (Plane(0, twin.place),)
         asked = Asked(
@@ -214,8 +218,9 @@ class _Run:
         known = task.prepared.rebuilt if task.prepared else None
         with GeometryWorker(task.blender, task.work, "other") as other:
             run = TwinRun(self._whole, other, asked, self._progress.enter)
-            twin, rebuilt = run.made(twin, known, self._read_heat)
-        return self._kept(rebuilt, twin)
+            twin, rebuilt = run.made(twin, known, self._heat)
+            best = run.held(twin.side, self._corners)
+        return self._kept(rebuilt, twin), best
 
     def _write_task(self) -> None:
         task = self._task
@@ -243,35 +248,19 @@ class _Run:
         numpy.savez(task.work / "clean.npz", planes=_planes(task), **clean)
 
     def _prepared(self) -> Prepared:
-        task = self._task
         self._progress.enter("Preparing the surface")
-        with ThreadPoolExecutor(1) as beside:
-            # The map takes as long as the engine does here, and neither waits for the other.
-            heat = beside.submit(self._read_heat)
-            try:
-                prepared = task.prepared
-                if prepared is None or prepared.twin is not None:
-                    prepared = self._kept(self._whole.rebuilt(self._dense, self._part))
-            except BaseException:
-                self._failed.set()
-                raise
-            heat.result()
-        save_mesh(task.work / "rebuilt.npz", prepared.rebuilt)
+        prepared = self._task.prepared
+        if prepared is None or prepared.twin is not None:
+            prepared = self._kept(self._whole.rebuilt(self._dense, self._part))
+        save_mesh(self._task.work / "rebuilt.npz", prepared.rebuilt)
+        if self._heat is not None:
+            self._heat.result()
         return prepared
 
     def _kept(self, rebuilt: TriangleMesh, twin: Twin | None = None) -> Prepared:
         with numpy.load(self._task.work / "clean.npz") as clean:
             names = ("points", "triangles", "detailed")
             return Prepared(*(clean[name] for name in names), rebuilt, twin)
-
-    def _read_heat(self) -> None:
-        if self._heat_worker is not None and not (self._task.work / "heat.npz").is_file():
-            arguments = ["heat", "0", "clean.npz", "heat.npz"]
-            self._heat_worker.run(arguments, self._unwanted)
-
-    def _unwanted(self) -> bool:
-        # Asked beside the step shown on the bar.
-        return self._failed.is_set() or self._progress.stopped()
 
     def _designed(self) -> Layout:
         task = self._task
@@ -284,12 +273,12 @@ class _Run:
         self._whole.step("design", self._part, str(final), *files)
         return self._whole.layout()
 
-    def _finished(self, prepared: Prepared) -> Quads:
+    def _finished(self, prepared: Prepared, best: str) -> Quads:
         # A cancel that arrives with the last file still means nothing is added.
         if self._progress.cancelled():
             raise ProgramCancelled("Cancelled.")
-        with numpy.load(self._task.work / "fitted.npz") as fitted:
-            return Quads(fitted["points"], fitted["quads"], prepared, fitted.get("paint"))
+        with numpy.load(self._task.work / best) as made:
+            return Quads(made["points"], made["quads"], prepared, made.get("paint"))
 
 
 def _planes(task: Retopology) -> numpy.ndarray:

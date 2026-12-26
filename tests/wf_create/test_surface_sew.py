@@ -6,7 +6,7 @@ from surface_shapes import flat
 from test_surface_coarse import sheet, walls
 
 from wf_create.services.surface_gaps import border_loops
-from wf_create.services.surface_sew import border_places, flaws, settled, sewn
+from wf_create.services.surface_sew import border_places, flaws, sewn, thinned_out
 
 pytestmark = pytest.mark.blender
 
@@ -69,14 +69,14 @@ def test_flaws_counts_what_is_irregular_folded_or_open():
     assert flaws(points, quads) == 7
 
 
-def test_settled_changes_only_the_new_quads_and_those_beside_them():
+def test_thinned_out_changes_only_the_new_quads_and_those_beside_them():
     points, quads = sheet(20, 20)
     right = points[:, 0] > 0.8
     order = numpy.concatenate((numpy.flatnonzero(~right), numpy.flatnonzero(right)))
     names = numpy.argsort(order)
     first, points, quads = int((~right).sum()), points[order], names[quads]
 
-    placed, fewer = settled(points, quads, first, 200, walls(points, quads))
+    placed, fewer = thinned_out(points, quads, first, 200, walls(points, quads))
 
     left = {tuple(point) for point in placed.tolist()}
     assert {tuple(point) for point in points[points[:, 0] < 0.6].tolist()} <= left

@@ -31,7 +31,7 @@ def squared_up(
         rectangles = _rectangles(points[quads]).reshape(-1, 3)
         shift = _STEP * (vertex_sum(count, quads.ravel(), rectangles) / shared - points)
         pulled = _to_the_closest(points, ends)
-        shift[sliding] = _along(pulled[sliding], points[beside] - points[sliding, None])
+        shift[sliding] = along_edges(pulled[sliding], points[beside] - points[sliding, None])
         shift[held] = 0
         points = lay(points + shift)
     return points
@@ -69,7 +69,7 @@ def edge_vertices(
     return held, sliding[straight], beside[straight]
 
 
-def _along(shift: numpy.ndarray, ways: numpy.ndarray) -> numpy.ndarray:
+def along_edges(shift: numpy.ndarray, ways: numpy.ndarray) -> numpy.ndarray:
     # The part of each shift that follows one of the two ways its vertex can go.
     share = (shift[:, None] * ways).sum(axis=2) / ((ways * ways).sum(axis=2) + 1e-30)
     slid = numpy.clip(share, 0, _SLIDE)[:, :, None] * ways
