@@ -8,27 +8,22 @@ import numpy
 from mathutils.bvhtree import BVHTree
 
 from ..core.mirror import Plane
-from ..core.quads import input_triangles, plain_triangles, quad_size
-from .polylines import Line
+from ..core.quads import input_triangles, plain_triangles
+from .corner_steps import CORNER_STEPS
 from .step_files import Saved, loaded, paint_on
+from .step_meshes import drawn_lines, planes_of, side_of, whole_mesh, written
 from .surface_clean import cleaned
 from .surface_coarse import coarsened
-from .surface_drawn import on_the_side, small_rings
-from .surface_fit import fit_quads, split_like, without_crumbs
+from .surface_fit import fit_quads, split_like
 from .surface_flow import carried_back, design_flow, row_edges, sizes_at
-from .surface_gaps import filled, released_sides
+from .surface_gaps import released_sides
 from .surface_heat import HeatMap, facing_of, heat_map, on_places, quad_sizes
-from .surface_loops import with_loops, with_mirrored_loops
-from .surface_mirror import Seam, cut, joined
+from .surface_mirror import Seam, cut
 from .surface_needs import quads_beside, quads_needed
 from .surface_prep import prepare_surface, reduced
-from .surface_relief import with_relief, without_relief
-from .surface_smooth import smoothed_quads
-from .surface_topology import Surface, face_normals, quad_vertex_normals, triangle_tree
+from .surface_relief import without_relief
+from .surface_topology import Surface, quad_vertex_normals, triangle_tree
 from .twin_steps import TWIN_STEPS
-
-# The points of a mesh and its faces.
-Mesh = tuple[numpy.ndarray, numpy.ndarray]
 
 # In quads: what is kept past a mirror while the mesh is thinned, which wears its open borders.
 _SPARE = 4.0
@@ -37,7 +32,7 @@ _SPARE = 4.0
 def clean(dense_quads: int, surface: str, output: str) -> None:
     original, scene = loaded(surface), bpy.data.scenes[0]
     whole = original["points"], original["triangles"]
-    quad = _side_of(whole, dense_quads)
+    quad = side_of(whole, dense_quads)
     points, triangles = cleaned(*whole, quad, scene)
     points, triangles = reduced(points, triangles, plain_triangles(dense_quads), scene)
     plain = without_relief(Surface.of(points, triangles), quad).points
@@ -48,8 +43,8 @@ def clean(dense_quads: int, surface: str, output: str) -> None:
 
 def prepare(dense_quads: int, surface: str, output: str) -> None:
     given = loaded(surface)
-    whole, planes = (given["points"], given["triangles"]), _planes(given)
-    quad = _side_of(whole, dense_quads)
+    whole, planes = (given["points"], given["triangles"]), planes_of(given)
+    quad = side_of(whole, dense_quads)
     part = cut(*whole, [plane.with_spare(_SPARE * quad) for plane in planes])
     limit = round(input_triangles(dense_quads) * len(part[1]) / len(whole[1]))
     points, triangles = prepare_surface(*part, quad, bpy.data.scenes[0], limit=limit)
@@ -75,10 +70,10 @@ def design(
     dense_quads: int, target_quads: str, surface: str, rebuilt: str, output: str, *heat: str
 ) -> None:
     original, base = loaded(surface), loaded(rebuilt)
-    points, triangles, planes = base["points"], base["triangles"], _planes(original)
+    points, triangles, planes = base["points"], base["triangles"], planes_of(original)
     # A ring a few quads wide becomes loops at the end: held in the flow, it would only turn the
     # rows around it.
-    _, drawn = _drawn_lines(original, planes, _side_of((points, triangles), dense_quads))
+    _, drawn = drawn_lines(original, planes, side_of((points, triangles), dense_quads))
     # 0 for as many as the shape needs.
     asked = int(target_quads)
     target = asked or quads_needed(
@@ -103,26 +98,23 @@ def release(_dense_quads: int, traced: str, flow: str) -> None:
 
 
 def fit(  # noqa: PLR0913, PLR0917 - the number of quads and the files
-    dense_quads: int, given: str, clean: str, flow: str, quads: str, output: str
+    dense_quads: int, given: str, clean: str, flow: str, quads: str, output: str, share: str = "1"
 ) -> None:
+    # Only a share of the quads the flow was designed for when others are added later.
     original, whole, base, placed = map(loaded, (given, clean, flow, quads))
-    planes = _planes(original)
+    base["target_quads"] = numpy.round(base["target_quads"] * float(share))
+    planes = planes_of(original)
     walls = triangle_tree(*cut(whole["points"], whole["triangles"], planes))
     points, faces, seam = _fewer_quads(dense_quads, base, placed, planes, walls)
-    side = _side_of((base["firm"], base["triangles"]), dense_quads)
-    small, _ = _drawn_lines(original, planes, side)
-    points, faces = _whole((points, faces), seam, whole, small, walls)
-    points, faces = filled(points, faces, _whole_surface(base, planes))
-    points = smoothed_quads(points, faces, float(original["smooth"]))
-    points, faces = without_crumbs(points, faces)
-    # What was painted stays on the new mesh, to be seen and changed there too.
-    paint = paint_on(original, points, quad_vertex_normals(points, faces))
-    painted = {} if paint is None else {"paint": paint}
-    numpy.savez(output, points=points, quads=faces, **painted)
+    side = side_of((base["firm"], base["triangles"]), dense_quads)
+    small, _ = drawn_lines(original, planes, side)
+    mesh = whole_mesh((points, faces), seam, whole, small, [], walls)
+    written(original, base, mesh, output)
 
 
 STEPS: dict[str, Callable[..., None]] = {
-    step.__name__: step for step in (clean, prepare, heat, show, design, release, fit, *TWIN_STEPS)
+    step.__name__: step
+    for step in (clean, prepare, heat, show, design, release, fit, *CORNER_STEPS, *TWIN_STEPS)
 }
 
 
@@ -147,52 +139,6 @@ def _fewer_quads(
         rows=row_edges(laid_out, faces, flow["rows"], flow["row_ways"]),
     )
     return points, split_like(points, faces, walls), seam
-
-
-def _whole(mesh: Mesh, seam: Seam, clean: Saved, rings: list[Line], walls: BVHTree) -> Mesh:
-    # The part with loops inside the small rings the user drew, and its reflections. The quads were
-    # laid out on the plain shape, and those that are left follow the real one.
-    planes = seam.planes
-    apart, crossing = on_the_side(rings, planes)
-    points, faces, missed = with_loops(*mesh, apart, walls)
-    seam = seam.reaching(len(points))
-    points = with_relief(points, clean["points"], clean["triangles"], clean["detailed"])
-    points, faces = joined(seam.hold(points), faces, seam)
-    if planes and (missed or crossing):
-        # Those that need the quads on both sides of the mirror.
-        both = triangle_tree(clean["detailed"], clean["triangles"])
-        points, faces = with_mirrored_loops(points, faces, missed + crossing, planes, both)
-    return points, faces
-
-
-def _whole_surface(flow: Saved, planes: list[Plane]) -> Surface:
-    points, triangles = flow["firm"], flow["triangles"]
-    return Surface.of(*joined(points, triangles, Seam.of(points, triangles, planes)))
-
-
-def _planes(surface: Saved) -> list[Plane]:
-    return [Plane(int(axis), place, int(side)) for axis, place, side in surface["planes"].tolist()]
-
-
-def _side_of(mesh: Mesh, quads: int) -> float:
-    # Of each of so many quads over the whole mesh.
-    _, areas = face_normals(*mesh)
-    return quad_size(float(areas.sum()), quads)
-
-
-def _drawn_lines(
-    original: Saved, planes: list[Plane], quad: float
-) -> tuple[list[Line], list[Line]]:
-    # The small rings the user drew around a place of a wall, and the other lines.
-    if "line_ends" not in original:
-        return [], []
-    parts = numpy.split(original["line_points"], original["line_ends"][:-1])
-    drawn = [
-        Line(points, bool(closed))
-        for points, closed in zip(parts, original["line_closed"], strict=True)
-    ]
-    walls = triangle_tree(original["points"], original["triangles"])
-    return small_rings(drawn, planes, walls, quad)
 
 
 def _sizes(base: Saved, original: Saved, heat: str, detail: str, relief: str) -> numpy.ndarray:

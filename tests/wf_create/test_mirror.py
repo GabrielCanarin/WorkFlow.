@@ -26,7 +26,7 @@ def test_with_spare_moves_the_plane_away_from_the_side_it_keeps(side, place):
 
 @pytest.mark.parametrize(
     ("share", "different", "alike"),
-    [(0.95, 0.0, True), (0.95, 0.15, True), (0.95, 0.3, False), (0.8, 0.0, False)],
+    [(0.95, 0.0, True), (0.95, 0.15, True), (0.95, 0.18, False), (0.8, 0.0, False)],
 )
 def test_nearly_alike_wants_a_match_and_little_that_differs(share, different, alike):
     assert nearly_alike(share, different) is alike

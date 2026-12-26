@@ -11,6 +11,7 @@ from wf_create.services.surface_drawn import (
     drawn_on_part,
     guides,
     on_the_side,
+    rings_apart,
     small_rings,
     with_reflections,
 )
@@ -211,3 +212,15 @@ def test_beside_guides_keeps_the_rest_of_a_line_that_leaves_the_drawn_one():
 
     assert left.points[:, 0].min() == pytest.approx(1.25, abs=0.06)
     assert left.points[:, 0].max() == pytest.approx(3)
+
+
+def test_rings_apart_keep_the_longest_around_a_place_away_from_the_drawing():
+    wall = triangle_tree(
+        numpy.array([(-9.0, -9, 0), (9, -9, 0), (9, 9, 0), (-9, 9, 0)]),
+        numpy.array([(0, 1, 2), (0, 2, 3)]),
+    )
+    rim, inner, other = circle((2, 0, 0)), circle((2, 0, 0), 0.2), circle((-2, 3, 0))
+    drawn = circle((-2, 3, 0), 0.32)
+
+    assert rings_apart([inner, rim, other], [], [], wall, QUAD) == [rim, other]
+    assert rings_apart([inner, rim, other], [drawn], [], wall, QUAD) == [rim]

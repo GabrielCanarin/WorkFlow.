@@ -4,9 +4,9 @@ import numpy
 import pytest
 
 from wf_create.core.mirror import Plane
-from wf_create.services.surface_coarse import coarsened
+from wf_create.services.surface_coarse import FREE, SQUARE, coarsened
 from wf_create.services.surface_mirror import Seam, joined
-from wf_create.services.surface_topology import counted_edges, triangle_tree
+from wf_create.services.surface_topology import counted_edges, quad_edges, triangle_tree
 
 pytestmark = pytest.mark.blender
 
@@ -210,3 +210,23 @@ def test_coarsened_goes_on_past_quads_without_any_area():
     _, fewer = without_seam(points, quads, 200)
 
     assert len(fewer) < 300
+
+
+def test_coarsened_square_keeps_the_quads_shorter_than_free():
+    points, quads = sheet(40, 40)
+    longest = {}
+    for stretch in (FREE, SQUARE):
+        placed, fewer, _ = coarsened(
+            points,
+            quads,
+            100,
+            Seam.of(points, quads, []),
+            surface=walls(points, quads),
+            sizes=numpy.where(points[:, 0] < 0.5, 0.4, 1.6),
+            stretch=stretch,
+        )
+        ends = placed[quad_edges(fewer)]
+        sides = numpy.linalg.norm(ends[:, 0] - ends[:, 1], axis=1)
+        longest[stretch] = sides.max() / numpy.median(sides)
+
+    assert longest[SQUARE] < longest[FREE]

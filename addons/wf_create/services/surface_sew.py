@@ -128,7 +128,7 @@ def flaws(points: numpy.ndarray, quads: numpy.ndarray) -> int:
     return int((irregular | folded_vertices(points, quads)).sum()) + len(border)
 
 
-def settled(
+def thinned_out(
     points: numpy.ndarray, quads: numpy.ndarray, first: int, target_quads: int, walls: BVHTree
 ) -> tuple[numpy.ndarray, numpy.ndarray]:
     # The quads with a vertex from `first` on and the rows beside them become as few as the rest of

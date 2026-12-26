@@ -56,6 +56,28 @@ def small_rings(
     return small, others
 
 
+def rings_apart(
+    rings: Sequence[Line],
+    drawn: Sequence[Line],
+    planes: Sequence[Plane],
+    surface: BVHTree,
+    quad: float,
+) -> list[Line]:
+    # The small rings of the shape itself, like the rim of a disc, away from what the user drew. Of
+    # those around the same place, on either side of a mirror, only the longest.
+    apart: list[Line] = []
+    for ring in sorted(rings, key=lambda ring: -ring.length):
+        small, _ = small_rings([ring, *drawn], planes, surface, quad)
+        known = [other for kept in apart for other in with_reflections(kept, planes)]
+        radius = ring.length / (2 * numpy.pi)
+        here = ring.points.mean(axis=0)
+        if any(ring is line for line in small) and all(
+            numpy.linalg.norm(line.points.mean(axis=0) - here) > radius for line in known
+        ):
+            apart.append(ring)
+    return apart
+
+
 def _whole_ring(line: Line, planes: Sequence[Plane], quad: float) -> Line | None:
     # A line with both ends on a mirror is a ring together with its reflection.
     if line.closed:
@@ -172,6 +194,13 @@ def guides(
     return kept
 
 
+def on_part(lines: Sequence[Line], planes: Sequence[Plane], quad: float) -> list[Line]:
+    # What of the lines is on the part that is made, but for what runs beside its cuts.
+    for plane in planes:
+        lines = [part for line in lines for part in _kept(line, plane)]
+    return [part for line in lines for part in _off_the_planes(line, planes, quad)]
+
+
 def beside_guides(lines: Sequence[Line], drawn: Sequence[Line], quad: float) -> list[Line]:
     # What is left of the lines found on the mesh where the user drew nothing: a drawn line says
     # where the row goes, and there is no room for two.
@@ -190,7 +219,7 @@ def beside_guides(lines: Sequence[Line], drawn: Sequence[Line], quad: float) -> 
         if not taken.any():
             left.append(line)
             continue
-        left += [part for part in _runs(even, ~taken) if part.length >= _SHORTEST_LEFT * quad]
+        left += [part for part in stretches(even, ~taken) if part.length >= _SHORTEST_LEFT * quad]
     return left
 
 
@@ -207,7 +236,7 @@ def _snapped(line: Line, corners: tuple[numpy.ndarray, numpy.ndarray], quad: flo
 def _apart(line: Line, others: tuple[numpy.ndarray, numpy.ndarray], room: float) -> list[Line]:
     # What is left of the line where no other runs along with it.
     beside, _ = _beside(line, others, room)
-    return _runs(line, ~beside)
+    return stretches(line, ~beside)
 
 
 def _beside(
@@ -230,10 +259,10 @@ def _off_the_planes(line: Line, planes: Sequence[Plane], quad: float) -> list[Li
     for plane in planes:
         near = numpy.abs(line.points[:, plane.axis] - plane.place) < _SEAM_ROOM * quad
         free &= ~(near & (numpy.abs(along[:, plane.axis]) < 1 - _SAME_WAY))
-    return _runs(line, free)
+    return stretches(line, free)
 
 
-def _runs(line: Line, chosen: numpy.ndarray) -> list[Line]:
+def stretches(line: Line, chosen: numpy.ndarray) -> list[Line]:
     if chosen.all():
         return [line]
     points = line.points
@@ -256,4 +285,4 @@ def _kept(line: Line, plane: Plane) -> list[Line]:
     places[:, plane.axis] = plane.place
     points = numpy.insert(line.points, crossing + 1, places, axis=0)
     above = numpy.insert(above, crossing + 1, 0.0)
-    return _runs(Line(points, line.closed), above >= 0)
+    return stretches(Line(points, line.closed), above >= 0)

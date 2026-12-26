@@ -41,17 +41,25 @@ def fit_quads(
     points = _without_strays(vertices, edges)
     reach = float(numpy.median(_lengths(points, edges)))
     everything = numpy.ones(len(points), dtype=bool)
-    laid = _on_surface(points, everything, quads, surface, reach)
+    laid = on_surface(points, everything, quads, surface, reach)
     points = hold(laid)
     for _ in range(_SEAM_ROUNDS):
         pulled = (points != laid).any(axis=1)
         if not pulled.any():
             break
-        laid = _on_surface(points, pulled, quads, surface, reach)
+        laid = on_surface(points, pulled, quads, surface, reach)
         points = hold(laid)
     points = squared_up(
-        points, quads, lambda moved: hold(_on_surface(moved, everything, quads, surface, reach))
+        points, quads, lambda moved: hold(on_surface(moved, everything, quads, surface, reach))
     )
+    return unfolded(points, quads, surface, hold)
+
+
+def unfolded(
+    points: numpy.ndarray, quads: numpy.ndarray, surface: BVHTree, hold: Hold = _free
+) -> numpy.ndarray:
+    edges, given = quad_edges(quads), points
+    reach = float(numpy.median(_lengths(points, edges)))
     for attempt in range(_SLIDE_ROUNDS + _RELEASE_ROUNDS):
         moving = grown(folded_vertices(points, quads), edges)
         if not moving.any():
@@ -60,9 +68,11 @@ def fit_quads(
         points = points.copy()
         points[moving] += _UNFOLD_STEP * shift
         if attempt < _SLIDE_ROUNDS:
-            points = _on_surface(points, moving, quads, surface, reach)
+            points = on_surface(points, moving, quads, surface, reach)
         points = hold(points)
-    return points
+    # A knot of a thin wire can only get worse.
+    worse = folded_vertices(points, quads).sum() > folded_vertices(given, quads).sum()
+    return given if worse else points
 
 
 def split_like(points: numpy.ndarray, quads: numpy.ndarray, surface: BVHTree) -> numpy.ndarray:
@@ -111,13 +121,15 @@ def _lengths(points: numpy.ndarray, edges: numpy.ndarray) -> numpy.ndarray:
     return numpy.linalg.norm(points[edges[:, 0]] - points[edges[:, 1]], axis=1)
 
 
-def _on_surface(
+def on_surface(
     points: numpy.ndarray,
     moving: numpy.ndarray,
     quads: numpy.ndarray,
     surface: BVHTree,
     reach: float,
 ) -> numpy.ndarray:
+    if not moving.any():
+        return points
     facing = quad_vertex_normals(points, quads)[moving]
     laid = points.copy()
     laid[moving] = [

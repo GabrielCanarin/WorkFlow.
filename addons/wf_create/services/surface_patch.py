@@ -239,8 +239,10 @@ def _uncovered(  # noqa: PLR0913, PLR0917 - the quads, those taken out and the s
     places, facing, away = _hits(triangle_tree(points, halves(quads[~out])), surface, quad)
     _, _, other = _hits(triangle_tree(points, halves(quads[out])), surface, quad)
     past = numpy.zeros(len(places), dtype=bool)
+    room = _AT_THE_RIM * quad
     for rim in rims:
-        past |= on_loop(places, rim)[1] < _AT_THE_RIM * quad
+        near = ((places > rim.min(axis=0) - room) & (places < rim.max(axis=0) + room)).all(axis=1)
+        past[near] |= on_loop(places[near], rim)[1] < room
     unsure = (away > _UNDER * quad) | ((facing * surface.normals).sum(axis=1) < _SAME_SIDE)
     apart = numpy.zeros(len(surface.points), dtype=bool)
     apart[: len(given.apart)] = given.apart

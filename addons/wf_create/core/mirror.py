@@ -11,9 +11,7 @@ BELOW_AT_FIRST = (False, True, False)
 _ALIKE = 0.9
 # How much of its surface may differ between the sides of a mesh that is still made as one side
 # and its reflection.
-_DIFFERENT = 0.2
-# So many quads of the shape are worth one irregular vertex more.
-FLAW_WORTH = 3
+_DIFFERENT = 0.15
 
 
 @dataclass(frozen=True)

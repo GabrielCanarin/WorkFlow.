@@ -9,6 +9,7 @@ from wf_create.services.surface_fit import (
     fit_quads,
     folded_vertices,
     split_like,
+    unfolded,
     without_crumbs,
 )
 from wf_create.services.surface_mirror import Seam
@@ -121,3 +122,14 @@ def test_without_crumbs_keeps_a_mesh_in_one_part():
 
     assert (kept == points).all()
     assert (faces == quads).all()
+
+
+def test_unfolded_opens_a_vertex_pushed_over_its_neighbours():
+    points, quads = grid(8)
+    pushed = points.copy()
+    pushed[4 * 9 + 4, 0] += 0.35
+
+    opened = unfolded(pushed, quads, BVHTree.FromPolygons(points.tolist(), quads.tolist()))
+
+    assert folded_vertices(pushed, quads).any()
+    assert not folded_vertices(opened, quads).any()

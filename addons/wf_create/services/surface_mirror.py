@@ -11,6 +11,8 @@ from ..core.mirror import AXES, Plane
 # Vertices this close to a plane are on it, on a mesh one unit large: a cut beside them would only
 # leave slivers.
 _ON_PLANE = 1e-4
+# The same for the vertices that were laid on it.
+_SAME_PLACE = 1e-9
 # How far from the plane, in edges, the engine may leave the border of the part.
 _SEAM_REACH = 0.3
 
@@ -94,6 +96,21 @@ class Seam:
             beyond = self.on[:, column] | (_above(points, plane) < 0)
             held[beyond, plane.axis] = plane.place
         return held
+
+
+def one_side(
+    points: numpy.ndarray, faces: numpy.ndarray, planes: Sequence[Plane]
+) -> tuple[tuple[numpy.ndarray, numpy.ndarray], Sequence[Plane]]:
+    # What `joined` started from, or the whole mesh and no planes when faces go across them.
+    kept = numpy.ones(len(faces), dtype=bool)
+    for plane in planes:
+        above = _above(points, plane)[faces]
+        inside = (above > -_SAME_PLACE).all(axis=1)
+        if not (inside | (above < _SAME_PLACE).all(axis=1)).all():
+            return (points, faces), ()
+        kept &= inside
+    used, renamed = numpy.unique(faces[kept], return_inverse=True)
+    return (points[used], renamed.reshape(-1, faces.shape[1])), planes
 
 
 def joined(
